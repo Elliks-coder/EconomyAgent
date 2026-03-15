@@ -1,0 +1,121 @@
+import datetime as dt
+
+
+def test_announcement_ingest_pipeline_ingests_notice_content_without_pdf(monkeypatch):
+    import app.ingest.pipelines.a_share_announcements_ingest as pipe
+    from app.ingest.sources.eastmoney_announcements import NoticeDetail, NoticeListItem
+
+    notices = [
+        NoticeListItem(
+            art_code="AN_TEST_PIPE_1",
+            title="测试公告标题",
+            notice_date=dt.date(2026, 3, 14),
+            display_time_raw="2026-03-14 11:00:00:000",
+            stock_code="688584",
+            stock_name="上海合晶",
+            column_name="财务报告",
+            category_group="财务报告",
+        )
+    ]
+
+    def _fake_fetch_list(**kwargs):
+        return notices
+
+    def _fake_fetch_detail(**kwargs):
+        return NoticeDetail(
+            art_code="AN_TEST_PIPE_1",
+            notice_title="测试公告标题",
+            notice_date=dt.date(2026, 3, 14),
+            stock_name="上海合晶",
+            notice_content="第一段\n\n第二段",
+            pdf_url=None,
+        )
+
+    called = {"upserts": 0}
+
+    def _fake_doc_has_points(doc_id: str) -> bool:
+        return False
+
+    def _fake_upsert_text_chunks(**kwargs):
+        called["upserts"] += 1
+        assert kwargs["doc_id"] == "AN_TEST_PIPE_1"
+        assert kwargs["title"] == "测试公告标题"
+        assert kwargs["payload_common"]["stock_code"] == "688584"
+        return ["id1", "id2"]
+
+    monkeypatch.setattr(pipe, "fetch_notice_list", _fake_fetch_list)
+    monkeypatch.setattr(pipe, "fetch_notice_detail", _fake_fetch_detail)
+    monkeypatch.setattr(pipe, "doc_has_points", _fake_doc_has_points)
+    monkeypatch.setattr(pipe, "upsert_text_chunks", _fake_upsert_text_chunks)
+
+    stats = pipe.ingest_a_share_announcements_for_date(
+        date=dt.date(2026, 3, 14),
+        stock_codes=["688584"],
+        categories=["财务报告"],
+        max_items=10,
+        skip_pdf=True,
+    )
+
+    assert stats["ingested_docs"] == 1
+    assert called["upserts"] >= 1
+
+
+def test_announcement_ingest_pipeline_keeps_text_when_pdf_fails(monkeypatch):
+    import app.ingest.pipelines.a_share_announcements_ingest as pipe
+    from app.ingest.sources.eastmoney_announcements import NoticeDetail, NoticeListItem
+
+    notices = [
+        NoticeListItem(
+            art_code="AN_TEST_PIPE_2",
+            title="测试公告标题2",
+            notice_date=dt.date(2026, 3, 14),
+            display_time_raw="2026-03-14 11:00:00:000",
+            stock_code="688584",
+            stock_name="上海合晶",
+            column_name="财务报告",
+            category_group="财务报告",
+        )
+    ]
+
+    def _fake_fetch_list(**kwargs):
+        return notices
+
+    def _fake_fetch_detail(**kwargs):
+        return NoticeDetail(
+            art_code="AN_TEST_PIPE_2",
+            notice_title="测试公告标题2",
+            notice_date=dt.date(2026, 3, 14),
+            stock_name="上海合晶",
+            notice_content="第一段\n\n第二段",
+            pdf_url="https://pdf.dfcfw.com/pdf/demo.pdf",
+        )
+
+    def _fake_doc_has_points(doc_id: str) -> bool:
+        return False
+
+    called = {"upserts": 0}
+
+    def _fake_upsert_text_chunks(**kwargs):
+        called["upserts"] += 1
+        return ["id1"]
+
+    def _fake_download_pdf(*args, **kwargs):
+        raise RuntimeError("pdf download failed")
+
+    monkeypatch.setattr(pipe, "fetch_notice_list", _fake_fetch_list)
+    monkeypatch.setattr(pipe, "fetch_notice_detail", _fake_fetch_detail)
+    monkeypatch.setattr(pipe, "doc_has_points", _fake_doc_has_points)
+    monkeypatch.setattr(pipe, "upsert_text_chunks", _fake_upsert_text_chunks)
+    monkeypatch.setattr(pipe, "download_pdf", _fake_download_pdf)
+
+    stats = pipe.ingest_a_share_announcements_for_date(
+        date=dt.date(2026, 3, 14),
+        stock_codes=["688584"],
+        categories=["财务报告"],
+        max_items=10,
+        skip_pdf=False,
+    )
+
+    assert stats["ingested_docs"] == 1
+    assert stats["errors"] == 1
+    assert called["upserts"] >= 1

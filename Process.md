@@ -1,0 +1,49 @@
+# Process Log
+ 
+2026-03-14
+- Add Docker Compose services for Qdrant + Neo4j.
+- Integrate Qdrant (vector) + Neo4j (graph) into retriever multi-route flow (alongside Tavily + yfinance).
+- Add DashScope `text-embedding-v3` embeddings support for Qdrant (with a local deterministic embedding mode for tests).
+- Add idempotent demo seed data for both databases.
+- Add backend integration tests for vector/graph search and retriever routing.
+--------------------------------------------------------------------------------
+
+2026-03-15
+- Add A-share announcements ingestion pipeline (Eastmoney) with static stock list, category filters (财务报告/重大事项), and max 100 notices/day.
+- Add production Qdrant upsert store with deterministic point IDs + doc_id filter to avoid duplicate embedding costs.
+- Add Postgres table store for PDF table dual-write, plus docling PDF wrapper (OCR off by default) + table serialization + heuristic/LLM fallback table description.
+- Add dfcfw PDF anti-bot bypass (Node-eval cookie challenge) for Eastmoney attachment downloads.
+- Add ingestion CLI: `python -m app.ingest.cli announcements --date YYYY-MM-DD [--skip-pdf]`.
+- Add root `top50_a_share.json` and `.gitignore`.
+
+# Directory Structure (Current)
+```
+EconomyAgent/
+├─ backend/
+│  ├─ app/
+│  │  ├─ api/
+│  │  ├─ core/
+│  │  ├─ graph/
+│  │  ├─ ingest/
+│  │  │  ├─ cli.py                       # Ingestion CLI entrypoint
+│  │  │  ├─ chunking/                    # 600/100 token splitters + paragraph/H2 chunkers
+│  │  │  ├─ entities/                    # company registry + regex/dict extraction
+│  │  │  ├─ parsers/                     # docling PDF wrapper + table serialize/describe
+│  │  │  ├─ pipelines/                   # A-share announcements pipeline
+│  │  │  ├─ sources/                     # Eastmoney announcement APIs
+│  │  │  └─ stores/                      # Qdrant + Postgres stores
+│  │  ├─ tools/
+│  │  └─ utils/
+│  ├─ tests/
+│  │  └─ fixtures/
+│  └─ requirements.txt
+├─ docs/
+│  └─ superpowers/
+│     ├─ plans/
+│     └─ specs/
+├─ docker-compose.yml
+├─ top50_a_share.json                      # Curated stock list (edit freely)
+├─ Process.md
+└─ project_plan.md
+```
+--------------------------------------------------------------------------------

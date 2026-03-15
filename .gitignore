@@ -1,0 +1,21 @@
+# Python
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+
+# Local env / secrets
+.env
+backend/.env
+backend/.env.*
+
+# Virtualenv
+backend/venv/
+
+# Ingestion local cache / data
+backend/data/
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+

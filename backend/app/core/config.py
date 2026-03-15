@@ -1,0 +1,45 @@
+import os
+from pydantic_settings import BaseSettings
+
+class Settings(BaseSettings):
+    # Secrets must come from environment variables or `.env`, never hardcode them.
+    TAVILY_API_KEY: str = ""
+    ALIYUN_API_KEY: str = ""
+    ALPHA_VANTAGE_API_KEY: str = ""
+    FINNHUB_API_KEY: str | None = None
+
+    # DashScope (Aliyun BaiLian) OpenAI-compatible endpoint.
+    DASHSCOPE_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    EMBEDDINGS_MODEL: str = "text-embedding-v3"
+    # "dashscope" (default) or "local" (deterministic hash embeddings for tests/offline).
+    EMBEDDINGS_MODE: str = "dashscope"
+    LOCAL_EMBEDDINGS_DIM: int = 256
+
+    # Vector DB (Qdrant)
+    QDRANT_URL: str = "http://localhost:6335"
+    QDRANT_API_KEY: str | None = None
+    QDRANT_COLLECTION: str = "fin_deep_research"
+
+    # Graph DB (Neo4j)
+    NEO4J_URI: str = "bolt://localhost:7689"
+    NEO4J_USER: str = "neo4j"
+    NEO4J_PASSWORD: str = "economyagent"
+
+    # Postgres (tables for precise query)
+    POSTGRES_DSN: str = "postgresql://economyagent:economyagent@localhost:5434/economyagent"
+
+    # Demo data seed (idempotent). Keep disabled for real ingestion unless explicitly enabled.
+    DEMO_SEED: bool = False
+
+    # Table description generation
+    TABLE_DESC_LLM_FALLBACK: bool = True
+    
+    # Optional parameters for LLM config
+    MODEL_NAME: str = "qwen-max" # Assuming Aliyun DashScope (qwen-max) is used given the key
+    MAX_ITERATIONS: int = 3
+    DEEP_RESEARCH_MODE: bool = True
+
+    class Config:
+        env_file = ".env"
+
+settings = Settings()
