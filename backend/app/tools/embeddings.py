@@ -49,6 +49,9 @@ def embed_texts(texts: List[str]) -> List[List[float]]:
         return [_hash_embedding(t, dim) for t in texts]
 
     # Default to DashScope OpenAI-compatible embeddings endpoint.
+    if not texts:
+        return []
+
     api_key = (settings.ALIYUN_API_KEY or "").strip()
     if not api_key:
         raise ValueError(
@@ -58,10 +61,23 @@ def embed_texts(texts: List[str]) -> List[List[float]]:
         )
 
     client = OpenAI(api_key=api_key, base_url=settings.DASHSCOPE_BASE_URL)
-    resp = client.embeddings.create(model=settings.EMBEDDINGS_MODEL, input=texts)
-    # Keep output ordering stable.
-    data_sorted = sorted(resp.data, key=lambda d: d.index)
-    return [d.embedding for d in data_sorted]
+    # DashScope embeddings endpoint enforces a max batch size (commonly 10).
+    # We batch requests to avoid provider-side 400 errors.
+    max_batch_size = 10
+
+    out: list[list[float]] = []
+    for i in range(0, len(texts), max_batch_size):
+        batch = texts[i : i + max_batch_size]
+        resp = client.embeddings.create(model=settings.EMBEDDINGS_MODEL, input=batch)
+        # Keep output ordering stable within each batch.
+        data_sorted = sorted(resp.data, key=lambda d: d.index)
+        out.extend([d.embedding for d in data_sorted])
+
+    if len(out) != len(texts):
+        raise ValueError(
+            f"Embedding output length mismatch: expected {len(texts)}, got {len(out)}"
+        )
+    return out
 
 
 def embed_query(text: str) -> List[float]:
