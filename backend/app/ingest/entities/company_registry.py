@@ -48,13 +48,20 @@ def load_company_registry_from_json(path: str | Path) -> CompanyRegistry:
         raise ValueError("Invalid company list JSON: expected {'items': [...]} or a list")
 
     code_to_name: Dict[str, str] = {}
+    # Keep names even when code is missing/unlisted so entity extraction can still
+    # recognize the company name and attach it to `mentioned_aliases`.
+    name_to_code: Dict[str, str] = {}
     for it in items:
         if not isinstance(it, dict):
             continue
         code = str(it.get("code") or "").strip()
         name = str(it.get("name") or "").strip()
-        if not code or not name:
+        if not name:
             continue
-        code_to_name[code] = name
+        if code:
+            code_to_name[code] = name
+        # Preserve the original code string even if it's not an A-share 6-digit code.
+        # (e.g. HK/US tickers are still useful for name matching in extraction.)
+        name_to_code[name] = code
 
-    return CompanyRegistry(code_to_name=code_to_name)
+    return CompanyRegistry(code_to_name=code_to_name, name_to_code=name_to_code)

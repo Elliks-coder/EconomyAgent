@@ -25,7 +25,15 @@
 - Fix DashScope embeddings provider limit: batch embedding requests into chunks of <= 10 inputs to avoid 400 errors during ingestion.
 - Add tests for missing `ALIYUN_API_KEY` and ingestion `error_samples`.
 - Add root `top50_a_share.json` and `.gitignore`.
+--------------------------------------------------------------------------------
 
+2026-03-15
+- Retriever: add a deterministic auto-`vector` fallback so internal Qdrant knowledge is always queried at least once even when the Planner only selects `web`/`fin_api`/`graph`.
+- Neo4j tool: `graph_neo4j.search_graph` now supports both DEMO mode and real graph mode (Company/Event + `INVOLVED_IN` timeline) and excludes demo nodes in real mode.
+- Add Neo4j backfill pipeline from Qdrant payloads + CLI command: `python -m app.ingest.cli graph-backfill-qdrant --max-docs N [--sources cninfo,eastmoney]`.
+- Add tests covering: auto-vector fallback, real-graph search, and CLI dispatch for graph backfill.
+- Security/config: sanitize `backend/.env.example` (placeholders only) and ensure it is tracked (unignored) while keeping `backend/.env` ignored.
+ 
 # Directory Structure (Current)
 ```
 EconomyAgent/
@@ -39,7 +47,7 @@ EconomyAgent/
 │  │  │  ├─ chunking/                    # 600/100 token splitters + paragraph/H2 chunkers
 │  │  │  ├─ entities/                    # company registry + regex/dict extraction
 │  │  │  ├─ parsers/                     # docling PDF wrapper + table serialize/describe
-│  │  │  ├─ pipelines/                   # A-share announcements pipeline
+│  │  │  ├─ pipelines/                   # ingestion pipelines (Eastmoney/CNINFO + Neo4j backfill)
 │  │  │  ├─ sources/                     # Eastmoney announcement APIs
 │  │  │  └─ stores/                      # Qdrant + Postgres stores
 │  │  ├─ tools/

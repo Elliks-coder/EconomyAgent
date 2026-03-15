@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 from pathlib import Path
 from typing import List
 
@@ -11,6 +12,8 @@ from app.ingest.pipelines.a_share_announcements_ingest import (
     ingest_a_share_announcements_for_date,
 )
 from app.ingest.pipelines.cninfo_disclosure_ingest import ingest_cninfo_disclosures
+from app.ingest.pipelines.neo4j_backfill_from_qdrant import backfill_neo4j_from_qdrant
+import app.ingest.stores.neo4j_store as neo4j_store
 
 
 def _parse_date(value: str) -> dt.date:
@@ -33,6 +36,37 @@ def _load_stock_codes_from_json(path: str | Path) -> List[str]:
             continue
         out.append(code)
     return out
+
+
+def _load_company_items_from_json(path: str | Path) -> list[dict]:
+    """
+    Loads a flexible company list JSON and returns raw dict items.
+    Accepts:
+    - {"items": [{...}, ...]}
+    - [{...}, ...]
+    """
+    p = Path(path)
+    obj = json.loads(p.read_text(encoding="utf-8"))
+    items = obj.get("items") if isinstance(obj, dict) else obj
+    if not isinstance(items, list):
+        raise ValueError("Invalid company list JSON: expected {'items': [...]} or a list")
+    out: list[dict] = []
+    for it in items:
+        if isinstance(it, dict):
+            out.append(it)
+    return out
+
+
+_A_SHARE_CODE_RE = re.compile(r"^\d{6}$")
+
+
+def _is_plausible_a_share_code(code: str) -> bool:
+    code = str(code or "").strip()
+    return bool(_A_SHARE_CODE_RE.match(code)) and code[0] in {"0", "3", "6", "8"}
+
+
+def _filter_a_share_codes(codes: List[str]) -> List[str]:
+    return [c for c in (codes or []) if _is_plausible_a_share_code(c)]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -72,6 +106,26 @@ def build_parser() -> argparse.ArgumentParser:
     cn.add_argument("--byd-limit", type=int, default=200, help="Special cap for BYD (002594)")
     cn.add_argument("--max-pages", type=int, default=20, help="Max pages to fetch per company")
     cn.add_argument("--skip-pdf", action="store_true", help="Skip PDF download/parse (ingest titles only)")
+
+    gs = sub.add_parser("graph-seed-tech", help="Seed tech company nodes into Neo4j (idempotent)")
+    gs.add_argument(
+        "--companies-file",
+        type=str,
+        default=str(repo_root / "top50_tech_a_share.json"),
+        help="Path to Top50 tech companies JSON list",
+    )
+
+    bf = sub.add_parser(
+        "graph-backfill-qdrant",
+        help="Backfill Neo4j Event timeline from existing Qdrant docs (idempotent)",
+    )
+    bf.add_argument("--max-docs", type=int, default=5000, help="Max unique docs to backfill")
+    bf.add_argument(
+        "--sources",
+        type=str,
+        default="",
+        help="Optional comma-separated sources filter (e.g. cninfo,eastmoney)",
+    )
     return p
 
 
@@ -82,7 +136,7 @@ def main(argv: List[str] | None = None) -> int:
     if args.command == "announcements":
         categories = [c.strip() for c in str(args.categories).split(",") if c.strip()]
         stocks_file = Path(args.stocks_file)
-        stock_codes = _load_stock_codes_from_json(stocks_file)
+        stock_codes = _filter_a_share_codes(_load_stock_codes_from_json(stocks_file))
         registry = load_company_registry_from_json(stocks_file)
 
         stats = ingest_a_share_announcements_for_date(
@@ -98,7 +152,7 @@ def main(argv: List[str] | None = None) -> int:
 
     if args.command == "cninfo":
         stocks_file = Path(args.stocks_file)
-        stock_codes = _load_stock_codes_from_json(stocks_file)
+        stock_codes = _filter_a_share_codes(_load_stock_codes_from_json(stocks_file))
         registry = load_company_registry_from_json(stocks_file)
 
         special_limits = {"002594": int(args.byd_limit)} if int(args.byd_limit) > 0 else {}
@@ -114,6 +168,36 @@ def main(argv: List[str] | None = None) -> int:
             max_pages_per_company=int(args.max_pages),
             company_registry=registry,
         )
+        print(json.dumps(stats, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "graph-seed-tech":
+        companies_file = Path(args.companies_file)
+        items = _load_company_items_from_json(companies_file)
+
+        neo4j_store.ensure_schema()
+
+        stats = {"seeded_companies": 0, "skipped_empty": 0}
+        for it in items:
+            name = str(it.get("name") or "").strip()
+            code = str(it.get("code") or "").strip() or None
+            if not name:
+                stats["skipped_empty"] += 1
+                continue
+            neo4j_store.upsert_company(
+                name=name,
+                code=code,
+                tags=["tech_top50"],
+                props={"seed_list": "top50_tech_a_share"},
+            )
+            stats["seeded_companies"] += 1
+
+        print(json.dumps(stats, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "graph-backfill-qdrant":
+        sources = [s.strip() for s in str(args.sources or "").split(",") if s.strip()] or None
+        stats = backfill_neo4j_from_qdrant(max_docs=int(args.max_docs), sources=sources)
         print(json.dumps(stats, ensure_ascii=False, indent=2))
         return 0
 

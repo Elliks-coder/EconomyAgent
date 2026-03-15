@@ -92,3 +92,46 @@ def test_ingest_cli_dispatches_to_cninfo_pipeline(monkeypatch):
     )
     assert code == 0
     assert called["ran"] is True
+
+
+def test_ingest_cli_seeds_tech_companies_into_neo4j(monkeypatch):
+    import app.ingest.cli as cli
+
+    called = {"schema": 0, "companies": []}
+
+    class _FakeNeo4jStore:
+        @staticmethod
+        def ensure_schema():
+            called["schema"] += 1
+
+        @staticmethod
+        def upsert_company(*, name: str, code: str | None = None, tags=None, props=None):
+            called["companies"].append((name, code))
+            return "k"
+
+    monkeypatch.setattr(cli, "neo4j_store", _FakeNeo4jStore)
+
+    fixture = Path(__file__).resolve().parent / "fixtures" / "tech_master_sample.json"
+    code = cli.main(["graph-seed-tech", "--companies-file", str(fixture)])
+    assert code == 0
+    assert called["schema"] == 1
+    assert ("腾讯", "00700") in called["companies"]
+    assert ("华为", None) in called["companies"]
+    assert ("比亚迪", "002594") in called["companies"]
+
+
+def test_ingest_cli_dispatches_to_graph_backfill_pipeline(monkeypatch):
+    import app.ingest.cli as cli
+
+    called = {"ran": False}
+
+    def _fake_backfill(*, max_docs: int, sources=None):
+        called["ran"] = True
+        assert int(max_docs) == 123
+        return {"backfilled_docs": 0}
+
+    monkeypatch.setattr(cli, "backfill_neo4j_from_qdrant", _fake_backfill)
+
+    code = cli.main(["graph-backfill-qdrant", "--max-docs", "123"])
+    assert code == 0
+    assert called["ran"] is True

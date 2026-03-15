@@ -13,6 +13,7 @@ async def retriever_node(state: AgentState) -> Dict[str, Any]:
     """
     sub_queries = state.get("sub_queries", [])
     gathered_contexts = []
+    requested_tools = {getattr(sq, "tool_name", "").lower() for sq in (sub_queries or [])}
     
     for sq in sub_queries:
         tool_name = sq.tool_name.lower()
@@ -86,6 +87,22 @@ async def retriever_node(state: AgentState) -> Dict[str, Any]:
                 score=0.5
             )
             gathered_contexts.append(ctx)
+
+    # Safety net: ensure we always try the internal knowledge base at least once.
+    # This makes the system resilient when the Planner over-selects `web`.
+    if "vector" not in requested_tools:
+        try:
+            results = search_vector(state.get("original_query", ""), max_results=3)
+            for item in results:
+                gathered_contexts.append(
+                    RetrievedContext(
+                        content=item["content"],
+                        source=item["source"],
+                        score=item["score"],
+                    )
+                )
+        except Exception as e:
+            print(f"Error in auto vector fallback for query '{state.get('original_query','')}': {e}")
              
     # Rerank contexts
     final_contexts = rerank_contexts(gathered_contexts, state.get("original_query", ""))

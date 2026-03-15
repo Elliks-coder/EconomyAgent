@@ -51,11 +51,23 @@ def _ensure_demo_seed() -> None:
 
 def search_graph(query: str, max_results: int = 5) -> List[Dict[str, Any]]:
     """
-    Graph search against Neo4j demo graph. Returns a standard structure:
+    Graph search against Neo4j.
+
+    Modes:
+    - DEMO_SEED=true: query the built-in demo graph (Company{demo:true})
+    - otherwise: query the real graph built by the ingestion pipelines (Company/Event)
+
+    Returns a standard structure:
     [{content, source, score}, ...]
     """
-    _ensure_demo_seed()
+    if settings.DEMO_SEED:
+        _ensure_demo_seed()
+        return _search_demo(query, max_results=max_results)
 
+    return _search_real(query, max_results=max_results)
+
+
+def _search_demo(query: str, *, max_results: int = 5) -> List[Dict[str, Any]]:
     driver = _driver()
     try:
         q = (query or "").strip()
@@ -99,6 +111,64 @@ def search_graph(query: str, max_results: int = 5) -> List[Dict[str, Any]]:
                     {
                         "content": content,
                         "source": "neo4j:demo",
+                        "score": float(score),
+                    }
+                )
+
+            return results
+    finally:
+        driver.close()
+
+
+def _search_real(query: str, *, max_results: int = 5) -> List[Dict[str, Any]]:
+    driver = _driver()
+    try:
+        q = (query or "").strip()
+        if not q:
+            return []
+
+        with driver.session() as session:
+            records = session.run(
+                """
+                MATCH (c:Company)
+                WHERE (toLower(c.name) CONTAINS toLower($q)
+                   OR toLower(coalesce(c.code,'')) CONTAINS toLower($q))
+                  AND (c.demo IS NULL OR c.demo = false)
+                OPTIONAL MATCH (c)-[r:INVOLVED_IN]->(e:Event)
+                RETURN c.name AS c_name, c.code AS c_code,
+                       r.role AS role,
+                       e.key AS e_key, e.title AS e_title, e.notice_date AS e_date, e.source_url AS e_url
+                ORDER BY e.notice_date DESC
+                LIMIT $limit
+                """,
+                q=q,
+                limit=max_results,
+            )
+
+            results: List[Dict[str, Any]] = []
+            for rec in records:
+                c_name = rec.get("c_name") or ""
+                c_code = rec.get("c_code") or ""
+                role = rec.get("role") or ""
+
+                e_title = rec.get("e_title")
+                e_date = rec.get("e_date") or ""
+                e_url = rec.get("e_url") or ""
+
+                if e_title:
+                    role_txt = f" role={role}" if role else ""
+                    content = f"{c_name} ({c_code}) -[INVOLVED_IN{role_txt}]-> {e_title} ({e_date})"
+                    source = str(e_url) if e_url else "neo4j:event"
+                    score = 0.85
+                else:
+                    content = f"Company: {c_name} ({c_code})"
+                    source = "neo4j:company"
+                    score = 0.75
+
+                results.append(
+                    {
+                        "content": str(content).strip(),
+                        "source": str(source),
                         "score": float(score),
                     }
                 )

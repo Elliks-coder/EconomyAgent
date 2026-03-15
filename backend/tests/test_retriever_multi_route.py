@@ -52,3 +52,38 @@ async def test_retriever_supports_vector_and_graph_routes():
     assert any(str(s).startswith("qdrant:") for s in sources)
     assert any(str(s).startswith("neo4j:") for s in sources)
 
+
+@pytest.mark.asyncio
+async def test_retriever_auto_falls_back_to_vector_when_plan_has_no_vector():
+    # When the planner doesn't explicitly ask for `vector`, we still want a
+    # baseline internal-knowledge lookup to avoid returning only web/mock info.
+    os.environ["EMBEDDINGS_MODE"] = "local"
+    os.environ["LOCAL_EMBEDDINGS_DIM"] = "64"
+    os.environ["DEMO_SEED"] = "true"
+
+    os.environ["QDRANT_URL"] = os.environ.get("QDRANT_URL", "http://localhost:6335")
+    os.environ["QDRANT_COLLECTION"] = "fin_deep_research_test_auto_vector"
+
+    import app.core.config as config
+    import app.tools.embeddings as embeddings
+    import app.tools.vector_qdrant as vector_qdrant
+    import app.graph.nodes.retriever as retriever
+
+    importlib.reload(config)
+    importlib.reload(embeddings)
+    importlib.reload(vector_qdrant)
+    importlib.reload(retriever)
+
+    state = {
+        "original_query": "CATL battery supplier",
+        "sub_queries": [],
+        "gathered_contexts": [],
+        "report_draft": None,
+        "current_iteration": 0,
+        "messages": [],
+    }
+
+    out = await retriever.retriever_node(state)
+    contexts = out.get("gathered_contexts") or []
+    assert any(str(c.source).startswith("qdrant:") for c in contexts)
+
