@@ -20,7 +20,7 @@ from app.ingest.parsers.table_serialization import (
 from app.ingest.sources.cninfo_disclosure import CninfoDisclosureItem
 from app.ingest.sources.cninfo_disclosure import fetch_his_announcements
 from app.ingest.stores.postgres_tables import ensure_schema, insert_table
-from app.ingest.stores.qdrant_store import doc_has_points, upsert_text_chunks
+from app.ingest.stores.qdrant_store import doc_has_chunk_kind, upsert_text_chunks
 
 
 # Heuristic title scoring to prioritize "strategic" disclosures for coldstart.
@@ -234,9 +234,19 @@ def ingest_cninfo_disclosures(
 
     for it in selected:
         doc_id = f"cninfo:{it.announcement_id}"
-        if doc_has_points(doc_id):
-            stats["skipped_existing"] += 1
-            continue
+
+        wants_pdf = (not skip_pdf) and bool(it.pdf_url)
+        if wants_pdf:
+            # Allow upgrading title-only docs into full PDF markdown without re-embedding
+            # when the PDF chunks are already present.
+            if doc_has_chunk_kind(doc_id, "pdf_markdown"):
+                stats["skipped_existing"] += 1
+                continue
+        else:
+            # Title-only ingestion path (either --skip-pdf or missing attachment).
+            if doc_has_chunk_kind(doc_id, "title"):
+                stats["skipped_existing"] += 1
+                continue
 
         payload_common = {
             "doc_type": "cninfo_disclosure",

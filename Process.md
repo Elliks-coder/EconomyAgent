@@ -9,6 +9,13 @@
 --------------------------------------------------------------------------------
 
 2026-03-15
+- Fix ingestion idempotency: skip by `chunk_kind` (not just `doc_id`), so title-only / text-only runs can be upgraded later to ingest PDF markdown + tables.
+- Add Qdrant store helpers: `count_doc_points_by_kind` + `doc_has_chunk_kind`.
+- Improve vector retrieval: auto-extract A-share codes from the query and filter by `company_nodes`, and exclude stale `demo_seed` points when `DEMO_SEED=false`.
+- Add regression tests for "upgrade" ingestion flows (CNINFO + Eastmoney) and chunk_kind counting.
+--------------------------------------------------------------------------------
+
+2026-03-15
 - Add A-share announcements ingestion pipeline (Eastmoney) with static stock list, category filters (财务报告/重大事项), and max 100 notices/day.
 - Add production Qdrant upsert store with deterministic point IDs + doc_id filter to avoid duplicate embedding costs.
 - Add Postgres table store for PDF table dual-write, plus docling PDF wrapper (OCR off by default) + table serialization + heuristic/LLM fallback table description.

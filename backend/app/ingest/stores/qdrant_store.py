@@ -140,3 +140,38 @@ def count_doc_points(doc_id: str) -> int:
 def doc_has_points(doc_id: str) -> bool:
     return count_doc_points(doc_id) > 0
 
+
+def count_doc_points_by_kind(doc_id: str, chunk_kind: str) -> int:
+    """
+    Count points for a given doc_id and a specific chunk_kind.
+
+    This enables "upgrade" ingestion flows (e.g. title-only -> PDF markdown)
+    without re-embedding existing chunks unnecessarily.
+    """
+    client = _client()
+    collection = settings.QDRANT_COLLECTION
+    if not client.collection_exists(collection):
+        return 0
+
+    resp = client.count(
+        collection_name=collection,
+        count_filter=Filter(
+            must=[
+                FieldCondition(
+                    key="doc_id",
+                    match=MatchValue(value=str(doc_id)),
+                ),
+                FieldCondition(
+                    key="chunk_kind",
+                    match=MatchValue(value=str(chunk_kind)),
+                ),
+            ]
+        ),
+        exact=True,
+    )
+    return int(resp.count or 0)
+
+
+def doc_has_chunk_kind(doc_id: str, chunk_kind: str) -> bool:
+    return count_doc_points_by_kind(doc_id, chunk_kind) > 0
+

@@ -1,12 +1,24 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List
+from functools import lru_cache
+from pathlib import Path
 
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, PointStruct, VectorParams
+from qdrant_client.models import (
+    Distance,
+    FieldCondition,
+    Filter,
+    MatchValue,
+    PointStruct,
+    VectorParams,
+)
 
 from app.core.config import settings
 from app.tools.embeddings import embed_query, embed_texts
+
+from app.ingest.entities.company_registry import CompanyRegistry, load_company_registry_from_json
+from app.ingest.entities.extract import extract_entities
 
 
 DEMO_DOCS: list[dict[str, str]] = [
@@ -49,6 +61,54 @@ def _ensure_collection(client: QdrantClient, collection: str, vector_size: int) 
         collection_name=collection,
         vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
     )
+
+
+@lru_cache(maxsize=2)
+def _default_company_registry() -> CompanyRegistry:
+    """
+    Best-effort registry for extracting A-share codes from user queries.
+
+    This enables metadata-filtered retrieval (company_nodes) without requiring
+    the Planner to always emit explicit tickers.
+    """
+    repo_root = Path(__file__).resolve().parents[3]
+    merged: dict[str, str] = {}
+    for fname in ("top50_tech_a_share.json", "top50_a_share.json"):
+        p = repo_root / fname
+        if not p.exists():
+            continue
+        try:
+            reg = load_company_registry_from_json(p)
+            merged.update(reg.code_to_name or {})
+        except Exception:
+            # Keep retrieval resilient even if the curated list is edited incorrectly.
+            continue
+    return CompanyRegistry(code_to_name=merged)
+
+
+def _extract_query_company_codes(query: str) -> List[str]:
+    try:
+        ent = extract_entities(query or "", registry=_default_company_registry())
+        return list(ent.get("company_codes") or [])
+    except Exception:
+        return []
+
+
+def _build_query_filter(*, company_codes: List[str]) -> Filter | None:
+    must_not: list[Any] = []
+    if not settings.DEMO_SEED:
+        must_not.append(FieldCondition(key="source", match=MatchValue(value="demo_seed")))
+
+    should: list[Any] = []
+    for code in company_codes or []:
+        code = str(code or "").strip()
+        if not code:
+            continue
+        should.append(FieldCondition(key="company_nodes", match=MatchValue(value=code)))
+
+    if should or must_not:
+        return Filter(should=should or None, must_not=must_not or None)
+    return None
 
 
 def _maybe_seed_demo(client: QdrantClient, collection: str, vector_size: int) -> None:
@@ -97,13 +157,24 @@ def search_vector(query: str, max_results: int = 3) -> List[Dict[str, Any]]:
     _ensure_collection(client, collection, vector_size)
     _maybe_seed_demo(client, collection, vector_size)
 
-    resp = client.query_points(
-        collection_name=collection,
-        query=query_vec,
-        limit=max_results,
-        with_payload=True,
-    )
-    hits = resp.points or []
+    company_codes = _extract_query_company_codes(query)
+    q_filter = _build_query_filter(company_codes=company_codes)
+
+    def _query(f: Filter | None):
+        resp = client.query_points(
+            collection_name=collection,
+            query=query_vec,
+            query_filter=f,
+            limit=max_results,
+            with_payload=True,
+        )
+        return resp.points or []
+
+    hits = _query(q_filter)
+    # If a strict company filter returns nothing, fall back to unfiltered search
+    # (still excluding demo_seed when DEMO_SEED=false).
+    if (not hits) and company_codes:
+        hits = _query(_build_query_filter(company_codes=[]))
 
     results: List[Dict[str, Any]] = []
     for h in hits:

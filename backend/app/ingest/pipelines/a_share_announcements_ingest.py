@@ -25,7 +25,7 @@ from app.ingest.sources.eastmoney_announcements import (
 )
 from app.ingest.sources.pdf_download import download_pdf
 from app.ingest.stores.postgres_tables import ensure_schema, insert_table
-from app.ingest.stores.qdrant_store import doc_has_points, upsert_text_chunks
+from app.ingest.stores.qdrant_store import doc_has_chunk_kind, upsert_text_chunks
 
 
 def _detail_page_url(stock_code: str, art_code: str) -> str:
@@ -104,7 +104,14 @@ def ingest_a_share_announcements_for_date(
 
     for item in selected:
         doc_id = item.art_code
-        if doc_has_points(doc_id):
+        has_notice = doc_has_chunk_kind(doc_id, "notice_content")
+        has_pdf = doc_has_chunk_kind(doc_id, "pdf_markdown")
+
+        if skip_pdf and has_notice:
+            stats["skipped_existing"] += 1
+            continue
+        # Fast skip for fully ingested docs when we expect both text + PDF chunks.
+        if (not skip_pdf) and has_notice and has_pdf:
             stats["skipped_existing"] += 1
             continue
 
@@ -112,6 +119,11 @@ def ingest_a_share_announcements_for_date(
             detail = fetch_notice_detail(art_code=doc_id, session=sess)
         except Exception as e:
             record_error("notice_detail", e, doc_id=doc_id, item=item)
+            continue
+
+        wants_pdf = (not skip_pdf) and bool(detail.pdf_url)
+        if has_notice and (not wants_pdf or has_pdf):
+            stats["skipped_existing"] += 1
             continue
 
         payload_common = {
@@ -127,39 +139,41 @@ def ingest_a_share_announcements_for_date(
             "stock_name": item.stock_name,
         }
 
-        # 1) Notice plain text -> paragraph chunking -> token windows
-        try:
-            text_chunks = chunk_news(detail.notice_content, max_tokens=600, overlap_tokens=100)
-            metas = []
-            for i, ch in enumerate(text_chunks):
-                ent = extract_entities(ch, registry=company_registry)
-                company_nodes = [item.stock_code] + [
-                    c for c in (ent.get("company_codes") or []) if c != item.stock_code
-                ]
-                metas.append(
-                    {
-                        "chunk_kind": "notice_content",
-                        "chunk_index": i,
-                        "company_nodes": company_nodes,
-                        **ent,
-                    }
-                )
+        did_upsert = False
 
-            if text_chunks:
-                upsert_text_chunks(
-                    doc_id=doc_id,
-                    title=detail.notice_title,
-                    chunks=text_chunks,
-                    chunk_metadatas=metas,
-                    payload_common=payload_common,
-                )
-        except Exception as e:
-            # If we can't ingest plain text, treat the whole doc as failed.
-            record_error("notice_content_upsert", e, doc_id=doc_id, item=item)
-            continue
+        # 1) Notice plain text -> paragraph chunking -> token windows (idempotent per chunk_kind)
+        if not has_notice:
+            try:
+                text_chunks = chunk_news(detail.notice_content, max_tokens=600, overlap_tokens=100)
+                metas = []
+                for i, ch in enumerate(text_chunks):
+                    ent = extract_entities(ch, registry=company_registry)
+                    company_nodes = [item.stock_code] + [
+                        c for c in (ent.get("company_codes") or []) if c != item.stock_code
+                    ]
+                    metas.append(
+                        {
+                            "chunk_kind": "notice_content",
+                            "chunk_index": i,
+                            "company_nodes": company_nodes,
+                            **ent,
+                        }
+                    )
+
+                if text_chunks:
+                    upsert_text_chunks(
+                        doc_id=doc_id,
+                        title=detail.notice_title,
+                        chunks=text_chunks,
+                        chunk_metadatas=metas,
+                        payload_common=payload_common,
+                    )
+                    did_upsert = True
+            except Exception as e:
+                record_error("notice_content_upsert", e, doc_id=doc_id, item=item)
 
         # 2) PDF path (optional, best-effort)
-        if not skip_pdf and detail.pdf_url:
+        if wants_pdf and (not has_pdf):
             try:
                 pdf_path = pdf_dir / f"{doc_id}.pdf"
                 if pdf_path.exists() and not _looks_like_pdf(pdf_path):
@@ -196,6 +210,7 @@ def ingest_a_share_announcements_for_date(
                         chunk_metadatas=md_metas,
                         payload_common=payload_common,
                     )
+                    did_upsert = True
 
                 if tables:
                     ensure_schema()
@@ -235,9 +250,11 @@ def ingest_a_share_announcements_for_date(
                         payload_common=payload_common,
                     )
                     stats["table_rows"] += 1
+                    did_upsert = True
             except Exception as e:
                 # Best-effort: keep the ingested notice text even if PDF fails.
                 record_error("pdf_ingest", e, doc_id=doc_id, item=item)
 
-        stats["ingested_docs"] += 1
+        if did_upsert:
+            stats["ingested_docs"] += 1
     return stats

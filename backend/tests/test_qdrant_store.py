@@ -64,3 +64,38 @@ def test_qdrant_store_upsert_is_idempotent_and_doc_filter_works():
     assert qdrant_store.doc_has_points(doc_id) is True
     assert qdrant_store.count_doc_points(doc_id) == 2
 
+
+def test_qdrant_store_doc_has_chunk_kind_and_count_by_kind_work():
+    os.environ["EMBEDDINGS_MODE"] = "local"
+    os.environ["LOCAL_EMBEDDINGS_DIM"] = "32"
+    os.environ["DEMO_SEED"] = "false"
+
+    os.environ["QDRANT_URL"] = os.environ.get("QDRANT_URL", "http://localhost:6335")
+    os.environ["QDRANT_COLLECTION"] = f"fin_deep_research_test_store_{uuid.uuid4().hex[:8]}"
+
+    import app.core.config as config
+    import app.tools.embeddings as embeddings
+    import app.ingest.stores.qdrant_store as qdrant_store
+
+    importlib.reload(config)
+    importlib.reload(embeddings)
+    importlib.reload(qdrant_store)
+
+    doc_id = "DOC_KIND_0001"
+    chunks = ["A", "B"]
+    metas = [
+        {"chunk_kind": "notice_content", "chunk_index": 0},
+        {"chunk_kind": "notice_content", "chunk_index": 1},
+    ]
+    qdrant_store.upsert_text_chunks(
+        doc_id=doc_id,
+        title="t",
+        chunks=chunks,
+        chunk_metadatas=metas,
+        payload_common={"source": "test"},
+    )
+
+    assert qdrant_store.count_doc_points_by_kind(doc_id, "notice_content") == 2
+    assert qdrant_store.doc_has_chunk_kind(doc_id, "notice_content") is True
+    assert qdrant_store.doc_has_chunk_kind(doc_id, "pdf_markdown") is False
+
