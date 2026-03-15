@@ -1,5 +1,5 @@
 # Process Log
- 
+
 2026-03-14
 - Add Docker Compose services for Qdrant + Neo4j.
 - Integrate Qdrant (vector) + Neo4j (graph) into retriever multi-route flow (alongside Tavily + yfinance).
@@ -16,7 +16,7 @@
 --------------------------------------------------------------------------------
 
 2026-03-15
-- Add A-share announcements ingestion pipeline (Eastmoney) with static stock list, category filters (财务报告/重大事项), and max 100 notices/day.
+- Add A-share announcements ingestion pipeline (Eastmoney) with static stock list, category filters (璐㈠姟鎶ュ憡/閲嶅ぇ浜嬮」), and max 100 notices/day.
 - Add production Qdrant upsert store with deterministic point IDs + doc_id filter to avoid duplicate embedding costs.
 - Add Postgres table store for PDF table dual-write, plus docling PDF wrapper (OCR off by default) + table serialization + heuristic/LLM fallback table description.
 - Add dfcfw PDF anti-bot bypass (Node-eval cookie challenge) for Eastmoney attachment downloads.
@@ -33,35 +33,47 @@
 - Add Neo4j backfill pipeline from Qdrant payloads + CLI command: `python -m app.ingest.cli graph-backfill-qdrant --max-docs N [--sources cninfo,eastmoney]`.
 - Add tests covering: auto-vector fallback, real-graph search, and CLI dispatch for graph backfill.
 - Security/config: sanitize `backend/.env.example` (placeholders only) and ensure it is tracked (unignored) while keeping `backend/.env` ignored.
- 
-# Directory Structure (Current)
-```
-EconomyAgent/
-├─ backend/
-│  ├─ app/
-│  │  ├─ api/
-│  │  ├─ core/
-│  │  ├─ graph/
-│  │  ├─ ingest/
-│  │  │  ├─ cli.py                       # Ingestion CLI entrypoint
-│  │  │  ├─ chunking/                    # 600/100 token splitters + paragraph/H2 chunkers
-│  │  │  ├─ entities/                    # company registry + regex/dict extraction
-│  │  │  ├─ parsers/                     # docling PDF wrapper + table serialize/describe
-│  │  │  ├─ pipelines/                   # ingestion pipelines (Eastmoney/CNINFO + Neo4j backfill)
-│  │  │  ├─ sources/                     # Eastmoney announcement APIs
-│  │  │  └─ stores/                      # Qdrant + Postgres stores
-│  │  ├─ tools/
-│  │  └─ utils/
-│  ├─ tests/
-│  │  └─ fixtures/
-│  └─ requirements.txt
-├─ docs/
-│  └─ superpowers/
-│     ├─ plans/
-│     └─ specs/
-├─ docker-compose.yml
-├─ top50_a_share.json                      # Curated stock list (edit freely)
-├─ Process.md
-└─ project_plan.md
-```
 --------------------------------------------------------------------------------
+
+2026-03-16
+- Add Neo4j relation extraction pipeline from Qdrant chunks (LLM-based, evidence-level, idempotent keys) covering: Company/Company, Person->Company, Company->Product, Company->Industry, plus Company->Event `INVOLVED_IN` edges.
+- Relation extraction uses Aliyun BaiLian (DashScope OpenAI-compatible) model `qwen3.5-flash` via `REL_EXTRACT_MODEL` (overrideable) and anchors companies from both `top50_tech_a_share.json` + `top50_tech_companies.json`.
+- Add ingestion CLI command: `python -m app.ingest.cli graph-extract-relations-qdrant [--sources ...] [--max-points N]`.
+- Update `backend/.env.example` to include `REL_EXTRACT_MODEL=qwen3.5-flash`.
+--------------------------------------------------------------------------------
+
+# Directory Structure (Current)
+```text
+EconomyAgent/
+  backend/
+    .env.example
+    app/
+      api/
+      core/
+      graph/
+      ingest/
+        cli.py
+        chunking/
+        entities/
+        parsers/
+        pipelines/
+          neo4j_backfill_from_qdrant.py
+          neo4j_relation_extract_from_qdrant.py
+        sources/
+        stores/
+      tools/
+      utils/
+    tests/
+      fixtures/
+  docs/
+    superpowers/
+      plans/
+      specs/
+  docker-compose.yml
+  top50_a_share.json
+  top50_tech_a_share.json
+  top50_tech_companies.json
+  Process.md
+  project_plan.md
+```
+

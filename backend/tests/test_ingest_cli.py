@@ -135,3 +135,35 @@ def test_ingest_cli_dispatches_to_graph_backfill_pipeline(monkeypatch):
     code = cli.main(["graph-backfill-qdrant", "--max-docs", "123"])
     assert code == 0
     assert called["ran"] is True
+
+
+def test_ingest_cli_dispatches_to_graph_relation_extract_pipeline(monkeypatch):
+    import app.ingest.cli as cli
+
+    called = {"ran": False}
+
+    def _fake_extract(*, max_points: int, sources=None, min_confidence: float, model=None, **kwargs):
+        called["ran"] = True
+        assert int(max_points) == 321
+        assert sources == ["cninfo"]
+        assert float(min_confidence) == 0.7
+        assert model == "qwen3.5-flash"
+        return {"ingested_relations": 0}
+
+    monkeypatch.setattr(cli, "extract_relations_to_neo4j_from_qdrant", _fake_extract)
+
+    code = cli.main(
+        [
+            "graph-extract-relations-qdrant",
+            "--max-points",
+            "321",
+            "--sources",
+            "cninfo",
+            "--min-confidence",
+            "0.7",
+            "--model",
+            "qwen3.5-flash",
+        ]
+    )
+    assert code == 0
+    assert called["ran"] is True

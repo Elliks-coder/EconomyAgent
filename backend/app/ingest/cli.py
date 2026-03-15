@@ -13,6 +13,9 @@ from app.ingest.pipelines.a_share_announcements_ingest import (
 )
 from app.ingest.pipelines.cninfo_disclosure_ingest import ingest_cninfo_disclosures
 from app.ingest.pipelines.neo4j_backfill_from_qdrant import backfill_neo4j_from_qdrant
+from app.ingest.pipelines.neo4j_relation_extract_from_qdrant import (
+    extract_relations_to_neo4j_from_qdrant,
+)
 import app.ingest.stores.neo4j_store as neo4j_store
 
 
@@ -126,6 +129,30 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="Optional comma-separated sources filter (e.g. cninfo,eastmoney)",
     )
+
+    relex = sub.add_parser(
+        "graph-extract-relations-qdrant",
+        help="Extract entity relations from Qdrant chunks into Neo4j (LLM, idempotent)",
+    )
+    relex.add_argument("--max-points", type=int, default=2000, help="Max Qdrant points to scan")
+    relex.add_argument(
+        "--sources",
+        type=str,
+        default="",
+        help="Optional comma-separated sources filter (e.g. cninfo,eastmoney)",
+    )
+    relex.add_argument(
+        "--min-confidence",
+        type=float,
+        default=0.6,
+        help="Minimum confidence threshold for ingesting relations",
+    )
+    relex.add_argument(
+        "--model",
+        type=str,
+        default="",
+        help="Override relation extraction model (default: REL_EXTRACT_MODEL)",
+    )
     return p
 
 
@@ -198,6 +225,18 @@ def main(argv: List[str] | None = None) -> int:
     if args.command == "graph-backfill-qdrant":
         sources = [s.strip() for s in str(args.sources or "").split(",") if s.strip()] or None
         stats = backfill_neo4j_from_qdrant(max_docs=int(args.max_docs), sources=sources)
+        print(json.dumps(stats, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "graph-extract-relations-qdrant":
+        sources = [s.strip() for s in str(args.sources or "").split(",") if s.strip()] or None
+        model = str(args.model or "").strip() or None
+        stats = extract_relations_to_neo4j_from_qdrant(
+            max_points=int(args.max_points),
+            sources=sources,
+            min_confidence=float(args.min_confidence),
+            model=model,
+        )
         print(json.dumps(stats, ensure_ascii=False, indent=2))
         return 0
 
