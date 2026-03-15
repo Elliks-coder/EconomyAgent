@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     
     # Optional parameters for LLM config
     MODEL_NAME: str = "qwen-max" # Assuming Aliyun DashScope (qwen-max) is used given the key
+    # Relation extraction model (Graph injection)
+    REL_EXTRACT_MODEL: str = "qwen3.5-flash"
     MAX_ITERATIONS: int = 3
     DEEP_RESEARCH_MODE: bool = True
 

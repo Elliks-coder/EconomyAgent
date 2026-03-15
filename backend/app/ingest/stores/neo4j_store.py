@@ -49,9 +49,15 @@ def ensure_schema() -> None:
     stmts = [
         "CREATE CONSTRAINT company_key IF NOT EXISTS FOR (c:Company) REQUIRE c.key IS UNIQUE",
         "CREATE CONSTRAINT event_key IF NOT EXISTS FOR (e:Event) REQUIRE e.key IS UNIQUE",
+        "CREATE CONSTRAINT person_key IF NOT EXISTS FOR (p:Person) REQUIRE p.key IS UNIQUE",
+        "CREATE CONSTRAINT product_key IF NOT EXISTS FOR (p:Product) REQUIRE p.key IS UNIQUE",
+        "CREATE CONSTRAINT industry_key IF NOT EXISTS FOR (i:Industry) REQUIRE i.key IS UNIQUE",
         "CREATE INDEX company_name IF NOT EXISTS FOR (c:Company) ON (c.name)",
         "CREATE INDEX company_code IF NOT EXISTS FOR (c:Company) ON (c.code)",
         "CREATE INDEX event_title IF NOT EXISTS FOR (e:Event) ON (e.title)",
+        "CREATE INDEX person_name IF NOT EXISTS FOR (p:Person) ON (p.name)",
+        "CREATE INDEX product_name IF NOT EXISTS FOR (p:Product) ON (p.name)",
+        "CREATE INDEX industry_name IF NOT EXISTS FOR (i:Industry) ON (i.name)",
     ]
     with driver.session() as session:
         for s in stmts:
@@ -113,6 +119,90 @@ def upsert_company(
             name=name,
             code=code,
             tags=tags_list,
+            extra=dict(props or {}),
+        )
+    return key
+
+
+def person_key(*, name: str) -> str:
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("person name is required")
+    return f"person:{name}"
+
+
+def upsert_person(*, name: str, props: Optional[Dict[str, Any]] = None) -> str:
+    name = (name or "").strip()
+    key = person_key(name=name)
+    driver = _get_driver()
+    with driver.session() as session:
+        session.run(
+            """
+            MERGE (p:Person {key:$key})
+            ON CREATE SET p.created_at = datetime()
+            SET p.name = $name,
+                p.updated_at = datetime()
+            WITH p
+            SET p += $extra
+            """,
+            key=key,
+            name=name,
+            extra=dict(props or {}),
+        )
+    return key
+
+
+def product_key(*, name: str) -> str:
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("product name is required")
+    return f"product:{name}"
+
+
+def upsert_product(*, name: str, props: Optional[Dict[str, Any]] = None) -> str:
+    name = (name or "").strip()
+    key = product_key(name=name)
+    driver = _get_driver()
+    with driver.session() as session:
+        session.run(
+            """
+            MERGE (p:Product {key:$key})
+            ON CREATE SET p.created_at = datetime()
+            SET p.name = $name,
+                p.updated_at = datetime()
+            WITH p
+            SET p += $extra
+            """,
+            key=key,
+            name=name,
+            extra=dict(props or {}),
+        )
+    return key
+
+
+def industry_key(*, name: str) -> str:
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("industry name is required")
+    return f"industry:{name}"
+
+
+def upsert_industry(*, name: str, props: Optional[Dict[str, Any]] = None) -> str:
+    name = (name or "").strip()
+    key = industry_key(name=name)
+    driver = _get_driver()
+    with driver.session() as session:
+        session.run(
+            """
+            MERGE (i:Industry {key:$key})
+            ON CREATE SET i.created_at = datetime()
+            SET i.name = $name,
+                i.updated_at = datetime()
+            WITH i
+            SET i += $extra
+            """,
+            key=key,
+            name=name,
             extra=dict(props or {}),
         )
     return key
@@ -188,3 +278,44 @@ def merge_relation(
     with driver.session() as session:
         session.run(cypher, from_key=from_key, to_key=to_key, props=dict(props or {}))
 
+
+def merge_relation_with_key(
+    *,
+    from_key: str,
+    rel_type: str,
+    to_key: str,
+    rel_key: str,
+    props: Optional[Dict[str, Any]] = None,
+) -> None:
+    """
+    Evidence-level relationship upsert.
+
+    Unlike `merge_relation`, this function keeps multiple relationships of the same
+    type between the same nodes by using a deterministic `rel_key`.
+    """
+    from_key = (from_key or "").strip()
+    to_key = (to_key or "").strip()
+    rel_key = (rel_key or "").strip()
+    if not from_key or not to_key or not rel_key:
+        raise ValueError("from_key, to_key and rel_key are required")
+
+    rel_type = (rel_type or "").strip().upper()
+    if rel_type not in _ALLOWED_REL_TYPES:
+        raise ValueError(f"Unsupported relationship type: {rel_type}")
+
+    driver = _get_driver()
+    cypher = f"""
+    MATCH (a {{key:$from_key}}), (b {{key:$to_key}})
+    MERGE (a)-[r:{rel_type} {{key:$rel_key}}]->(b)
+    ON CREATE SET r.created_at = datetime()
+    SET r.updated_at = datetime()
+    SET r += $props
+    """
+    with driver.session() as session:
+        session.run(
+            cypher,
+            from_key=from_key,
+            to_key=to_key,
+            rel_key=rel_key,
+            props=dict(props or {}),
+        )
