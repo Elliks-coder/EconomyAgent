@@ -49,7 +49,15 @@ def embed_texts(texts: List[str]) -> List[List[float]]:
         return [_hash_embedding(t, dim) for t in texts]
 
     # Default to DashScope OpenAI-compatible embeddings endpoint.
-    client = OpenAI(api_key=settings.ALIYUN_API_KEY, base_url=settings.DASHSCOPE_BASE_URL)
+    api_key = (settings.ALIYUN_API_KEY or "").strip()
+    if not api_key:
+        raise ValueError(
+            "ALIYUN_API_KEY is required for DashScope embeddings. "
+            "Set it via environment variables or a backend/.env file, "
+            "or switch to EMBEDDINGS_MODE=local for offline runs."
+        )
+
+    client = OpenAI(api_key=api_key, base_url=settings.DASHSCOPE_BASE_URL)
     resp = client.embeddings.create(model=settings.EMBEDDINGS_MODEL, input=texts)
     # Keep output ordering stable.
     data_sorted = sorted(resp.data, key=lambda d: d.index)
@@ -58,4 +66,3 @@ def embed_texts(texts: List[str]) -> List[List[float]]:
 
 def embed_query(text: str) -> List[float]:
     return embed_texts([text])[0]
-

@@ -14,6 +14,8 @@
 - Add Postgres table store for PDF table dual-write, plus docling PDF wrapper (OCR off by default) + table serialization + heuristic/LLM fallback table description.
 - Add dfcfw PDF anti-bot bypass (Node-eval cookie challenge) for Eastmoney attachment downloads.
 - Add ingestion CLI: `python -m app.ingest.cli announcements --date YYYY-MM-DD [--skip-pdf]`.
+- Improve ingestion debuggability: return `error_samples` (stage/doc_id/stock_code) and raise a clear error when DashScope embeddings run without `ALIYUN_API_KEY`.
+- Add tests for missing `ALIYUN_API_KEY` and ingestion `error_samples`.
 - Add root `top50_a_share.json` and `.gitignore`.
 
 # Directory Structure (Current)

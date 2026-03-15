@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import requests
 
@@ -49,17 +49,38 @@ def ingest_a_share_announcements_for_date(
     skip_pdf: bool = False,
     company_registry: Optional[CompanyRegistry] = None,
     data_dir: Optional[Path] = None,
-) -> Dict[str, int]:
+) -> Dict[str, Any]:
     """
     Ingest A-share announcements for the given date into Qdrant, with optional PDF parsing.
     """
-    stats = {
+    stats: Dict[str, Any] = {
         "selected_notices": 0,
         "skipped_existing": 0,
         "ingested_docs": 0,
         "errors": 0,
         "table_rows": 0,
+        # Keep a small sample of errors to make CLI runs debuggable without digging logs.
+        "error_samples": [],
     }
+
+    def record_error(stage: str, exc: Exception, *, doc_id: str | None = None, item: NoticeListItem | None = None) -> None:
+        stats["errors"] += 1
+        samples: list[str] = stats.get("error_samples") or []
+        if len(samples) >= 10:
+            stats["error_samples"] = samples
+            return
+
+        parts: list[str] = [f"stage={stage}"]
+        if doc_id:
+            parts.append(f"doc_id={doc_id}")
+        if item is not None:
+            if getattr(item, "stock_code", None):
+                parts.append(f"stock_code={item.stock_code}")
+            if getattr(item, "category_group", None):
+                parts.append(f"category_group={item.category_group}")
+        parts.append(f"error={type(exc).__name__}: {exc}")
+        samples.append(" ".join(parts))
+        stats["error_samples"] = samples
 
     company_registry = company_registry or CompanyRegistry()
     data_dir = data_dir or (Path(__file__).resolve().parents[3] / "data")
@@ -74,9 +95,9 @@ def ingest_a_share_announcements_for_date(
                 all_items.extend(
                     fetch_notice_list(stock_code=code, date=date, category_group=cat, session=sess)
                 )
-            except Exception:
+            except Exception as e:
                 # Listing failures should not stop the whole run.
-                stats["errors"] += 1
+                record_error("notice_list", e, doc_id=None, item=None)
 
     selected = select_notices(all_items, max_items=max_items)
     stats["selected_notices"] = len(selected)
@@ -89,8 +110,8 @@ def ingest_a_share_announcements_for_date(
 
         try:
             detail = fetch_notice_detail(art_code=doc_id, session=sess)
-        except Exception:
-            stats["errors"] += 1
+        except Exception as e:
+            record_error("notice_detail", e, doc_id=doc_id, item=item)
             continue
 
         payload_common = {
@@ -132,9 +153,9 @@ def ingest_a_share_announcements_for_date(
                     chunk_metadatas=metas,
                     payload_common=payload_common,
                 )
-        except Exception:
+        except Exception as e:
             # If we can't ingest plain text, treat the whole doc as failed.
-            stats["errors"] += 1
+            record_error("notice_content_upsert", e, doc_id=doc_id, item=item)
             continue
 
         # 2) PDF path (optional, best-effort)
@@ -214,9 +235,9 @@ def ingest_a_share_announcements_for_date(
                         payload_common=payload_common,
                     )
                     stats["table_rows"] += 1
-            except Exception:
+            except Exception as e:
                 # Best-effort: keep the ingested notice text even if PDF fails.
-                stats["errors"] += 1
+                record_error("pdf_ingest", e, doc_id=doc_id, item=item)
 
         stats["ingested_docs"] += 1
     return stats
