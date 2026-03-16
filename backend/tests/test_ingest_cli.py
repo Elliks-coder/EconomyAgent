@@ -172,3 +172,22 @@ def test_ingest_cli_dispatches_to_graph_relation_extract_pipeline(monkeypatch):
     )
     assert code == 0
     assert called["ran"] is True
+
+
+def test_ingest_cli_dispatches_to_qdrant_backfill_bm25(monkeypatch):
+    import app.ingest.cli as cli
+
+    called = {"ran": False}
+
+    def _fake_backfill(**kwargs):
+        called["ran"] = True
+        assert kwargs["src_collection"] == "a"
+        assert kwargs["dst_collection"] == "b"
+        assert kwargs["batch_size"] == 123
+        assert kwargs["limit"] == 0
+        return {"copied": 0}
+
+    monkeypatch.setattr(cli, "backfill_qdrant_bm25", _fake_backfill)
+    code = cli.main(["qdrant-backfill-bm25", "--src", "a", "--dst", "b", "--batch-size", "123"])
+    assert code == 0
+    assert called["ran"] is True

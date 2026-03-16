@@ -16,6 +16,7 @@ from app.ingest.pipelines.neo4j_backfill_from_qdrant import backfill_neo4j_from_
 from app.ingest.pipelines.neo4j_relation_extract_from_qdrant import (
     extract_relations_to_neo4j_from_qdrant,
 )
+from app.ingest.pipelines.qdrant_backfill_bm25 import backfill_qdrant_bm25
 import app.ingest.stores.neo4j_store as neo4j_store
 
 
@@ -182,6 +183,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print progress logs to stderr.",
     )
+
+    qbm25 = sub.add_parser(
+        "qdrant-backfill-bm25",
+        help="Backfill a hybrid Qdrant collection by copying dense vectors and computing BM25 sparse vectors",
+    )
+    qbm25.add_argument("--src", type=str, required=True, help="Source collection (dense-only or hybrid)")
+    qbm25.add_argument("--dst", type=str, required=True, help="Destination collection (hybrid)")
+    qbm25.add_argument("--batch-size", type=int, default=128, help="Scroll batch size")
+    qbm25.add_argument("--limit", type=int, default=0, help="Max points to process (0 = unlimited)")
     return p
 
 
@@ -271,6 +281,16 @@ def main(argv: List[str] | None = None) -> int:
             max_llm_calls=int(args.max_llm_calls),
             max_chunks_per_doc=int(args.max_chunks_per_doc),
             verbose=bool(args.verbose),
+        )
+        print(json.dumps(stats, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "qdrant-backfill-bm25":
+        stats = backfill_qdrant_bm25(
+            src_collection=str(args.src),
+            dst_collection=str(args.dst),
+            batch_size=int(args.batch_size),
+            limit=int(args.limit),
         )
         print(json.dumps(stats, ensure_ascii=False, indent=2))
         return 0
