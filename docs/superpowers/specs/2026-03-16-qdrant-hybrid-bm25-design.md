@@ -14,7 +14,7 @@ Enable **keyword BM25 retrieval** alongside existing **dense semantic retrieval*
 - A **global RRF** (Reciprocal Rank Fusion) is applied **after** all retrieval sources complete:
   - Qdrant dense + Qdrant bm25 + Neo4j graph + Tavily web + fin_api
 
-This design addresses the failure mode where dense vectors become noisy when context is long/dense, and keyword recall helps anchor exact terms (公告标题、事项关键词、产品名、政策名、专有名词).
+This design addresses the failure mode where dense vectors become noisy when context is long/dense, and keyword recall helps anchor exact terms (disclosure titles, event keywords, product names, policy names, proper nouns).
 
 ## Non-Goals (Phase 1)
 - Not doing Qdrant server-side hybrid fusion (no Qdrant-level RRF) because we need a single global fusion across multiple sources.
@@ -57,7 +57,7 @@ Use `fastembed` sparse embedding:
 Chinese tokenization:
 - Use `jieba` to segment Chinese into tokens.
 - Convert text into whitespace-separated tokens for BM25 input.
-  - Example: `"比亚迪发布年度报告"` -> `"比亚迪 发布 年度 报告"`
+  - Example: `"<CN sentence>"` -> `"<space separated tokens>"`
 
 Apply the same preprocessing at:
 - ingestion-time chunk text
@@ -179,4 +179,3 @@ Optional toggles (if needed):
 4. Validate retrieval:
    - `vector` tool returns both dense and bm25 contexts
    - global RRF reduces noise for keyword-heavy questions
-
