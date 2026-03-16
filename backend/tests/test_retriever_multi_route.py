@@ -50,7 +50,7 @@ async def test_retriever_supports_vector_and_graph_routes():
 
     sources = [c.source for c in contexts]
     assert any(str(s).startswith("qdrant:") for s in sources)
-    assert any(str(s).startswith("neo4j:") for s in sources)
+    assert any(str(s).startswith("graph:") for s in sources)
 
 
 @pytest.mark.asyncio

@@ -25,7 +25,7 @@ async def retriever_node(state: AgentState) -> Dict[str, Any]:
             for item in formatted:
                 ctx = RetrievedContext(
                     content=item["content"],
-                    source=item["source"],
+                    source=f"web:{item['source']}" if item.get("source") else "web:",
                     score=item["score"]
                 )
                 gathered_contexts.append(ctx)
@@ -44,7 +44,7 @@ async def retriever_node(state: AgentState) -> Dict[str, Any]:
                 content = format_fin_results(data, ticker)
                 ctx = RetrievedContext(
                     content=content,
-                    source=f"yfinance API ({ticker})",
+                    source=f"fin_api:{ticker}",
                     score=0.9  # High confidence for direct API hits
                 )
                 gathered_contexts.append(ctx)
@@ -72,7 +72,7 @@ async def retriever_node(state: AgentState) -> Dict[str, Any]:
                     gathered_contexts.append(
                         RetrievedContext(
                             content=item["content"],
-                            source=item["source"],
+                            source=f"graph:{item['source']}" if item.get("source") else "graph:",
                             score=item["score"],
                         )
                     )
