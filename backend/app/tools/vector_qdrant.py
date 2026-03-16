@@ -10,11 +10,14 @@ from qdrant_client.models import (
     FieldCondition,
     Filter,
     MatchValue,
+    Modifier,
     PointStruct,
+    SparseVectorParams,
     VectorParams,
 )
 
 from app.core.config import settings
+from app.tools.bm25_sparse import bm25_embed_texts
 from app.tools.embeddings import embed_query, embed_texts
 
 from app.ingest.entities.company_registry import CompanyRegistry, load_company_registry_from_json
@@ -54,13 +57,65 @@ def _client() -> QdrantClient:
     return QdrantClient(url=settings.QDRANT_URL, api_key=settings.QDRANT_API_KEY)
 
 
-def _ensure_collection(client: QdrantClient, collection: str, vector_size: int) -> None:
+def _collection_mode_from_info(info: Any) -> str:
+    """
+    Returns one of:
+    - "legacy": single unnamed dense vector
+    - "named": named dense vectors (no sparse)
+    - "hybrid": named dense vectors + sparse vectors (bm25)
+    """
+    params = getattr(getattr(info, "config", None), "params", None)
+    vectors = getattr(params, "vectors", None)
+    sparse_vectors = getattr(params, "sparse_vectors", None)
+
+    named = isinstance(vectors, dict)
+    has_sparse = isinstance(sparse_vectors, dict) and bool(sparse_vectors)
+
+    if named and has_sparse:
+        return "hybrid"
+    if named:
+        return "named"
+    return "legacy"
+
+
+def _dense_vector_size_from_info(info: Any) -> int | None:
+    params = getattr(getattr(info, "config", None), "params", None)
+    vectors = getattr(params, "vectors", None)
+
+    if isinstance(vectors, dict):
+        vp = vectors.get("dense") if vectors else None
+        if vp is None and vectors:
+            vp = next(iter(vectors.values()))
+        size = getattr(vp, "size", None) if vp is not None else None
+        return int(size) if size else None
+
+    size = getattr(vectors, "size", None)
+    return int(size) if size else None
+
+
+def _ensure_collection(client: QdrantClient, collection: str, vector_size: int) -> str:
+    """
+    Ensures a collection exists and returns its vector mode.
+
+    New collections are created as hybrid (dense + bm25 sparse) by default.
+    """
     if client.collection_exists(collection):
-        return
+        info = client.get_collection(collection_name=collection)
+        existing_size = _dense_vector_size_from_info(info)
+        if existing_size and int(existing_size) != int(vector_size):
+            raise ValueError(
+                f"Qdrant collection '{collection}' already exists with vector size {existing_size}, "
+                f"but current embedding size is {vector_size}. "
+                f"Use a new QDRANT_COLLECTION name or recreate the collection."
+            )
+        return _collection_mode_from_info(info)
+
     client.create_collection(
         collection_name=collection,
-        vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
+        vectors_config={"dense": VectorParams(size=vector_size, distance=Distance.COSINE)},
+        sparse_vectors_config={"bm25": SparseVectorParams(modifier=Modifier.IDF)},
     )
+    return "hybrid"
 
 
 @lru_cache(maxsize=2)
@@ -111,7 +166,7 @@ def _build_query_filter(*, company_codes: List[str]) -> Filter | None:
     return None
 
 
-def _maybe_seed_demo(client: QdrantClient, collection: str, vector_size: int) -> None:
+def _maybe_seed_demo(client: QdrantClient, collection: str, vector_size: int, *, mode: str) -> None:
     if not settings.DEMO_SEED:
         return
 
@@ -123,13 +178,14 @@ def _maybe_seed_demo(client: QdrantClient, collection: str, vector_size: int) ->
     if count and count > 0:
         return
 
-    vectors = embed_texts([d["text"] for d in DEMO_DOCS])
+    dense_vecs = embed_texts([d["text"] for d in DEMO_DOCS])
+    bm25_vecs = bm25_embed_texts([d["text"] for d in DEMO_DOCS]) if mode == "hybrid" else []
     points: list[PointStruct] = []
     for idx, doc in enumerate(DEMO_DOCS):
-        vec = vectors[idx]
-        if len(vec) != vector_size:
+        dense = dense_vecs[idx]
+        if len(dense) != vector_size:
             raise ValueError(
-                f"Embedding dim mismatch while seeding Qdrant: expected {vector_size}, got {len(vec)}"
+                f"Embedding dim mismatch while seeding Qdrant: expected {vector_size}, got {len(dense)}"
             )
         payload = {
             "title": doc["title"],
@@ -137,6 +193,13 @@ def _maybe_seed_demo(client: QdrantClient, collection: str, vector_size: int) ->
             "source": "demo_seed",
             "doc_id": doc["id"],
         }
+        if mode == "hybrid":
+            vec: Any = {"dense": dense, "bm25": bm25_vecs[idx]}
+        elif mode == "named":
+            vec = {"dense": dense}
+        else:
+            vec = dense
+
         # Qdrant point IDs must be an unsigned integer or UUID (strings are not accepted).
         points.append(PointStruct(id=idx + 1, vector=vec, payload=payload))
 
@@ -154,40 +217,71 @@ def search_vector(query: str, max_results: int = 3) -> List[Dict[str, Any]]:
     query_vec = embed_query(query)
     vector_size = len(query_vec)
 
-    _ensure_collection(client, collection, vector_size)
-    _maybe_seed_demo(client, collection, vector_size)
+    mode = _ensure_collection(client, collection, vector_size)
+    _maybe_seed_demo(client, collection, vector_size, mode=mode)
 
     company_codes = _extract_query_company_codes(query)
     q_filter = _build_query_filter(company_codes=company_codes)
 
-    def _query(f: Filter | None):
+    def _query_dense(f: Filter | None):
         resp = client.query_points(
             collection_name=collection,
             query=query_vec,
+            using="dense" if mode in {"named", "hybrid"} else None,
             query_filter=f,
             limit=max_results,
             with_payload=True,
         )
         return resp.points or []
 
-    hits = _query(q_filter)
-    # If a strict company filter returns nothing, fall back to unfiltered search
-    # (still excluding demo_seed when DEMO_SEED=false).
-    if (not hits) and company_codes:
-        hits = _query(_build_query_filter(company_codes=[]))
+    def _query_bm25(f: Filter | None):
+        if mode != "hybrid":
+            return []
+        bm25_query = bm25_embed_texts([query])[0]
+        resp = client.query_points(
+            collection_name=collection,
+            query=bm25_query,
+            using="bm25",
+            query_filter=f,
+            limit=max_results,
+            with_payload=True,
+        )
+        return resp.points or []
+
+    dense_hits = _query_dense(q_filter)
+    bm25_hits = _query_bm25(q_filter)
+
+    # If a strict company filter returns nothing, fall back to unfiltered search.
+    if company_codes and (not dense_hits):
+        dense_hits = _query_dense(_build_query_filter(company_codes=[]))
+    if company_codes and (mode == "hybrid") and (not bm25_hits):
+        bm25_hits = _query_bm25(_build_query_filter(company_codes=[]))
 
     results: List[Dict[str, Any]] = []
-    for h in hits:
+    for h in dense_hits:
         payload = h.payload or {}
         title = payload.get("title", "")
         text = payload.get("text", "")
         content = (title + "\n" if title else "") + text
-        source_url = payload.get("source_url")
         results.append(
             {
                 "content": content.strip(),
-                "source": str(source_url) if source_url else f"qdrant:{collection}:{h.id}",
+                "source": f"qdrant:dense:{collection}:{h.id}",
                 "score": float(h.score or 0.0),
             }
         )
+
+    for h in bm25_hits:
+        payload = h.payload or {}
+        title = payload.get("title", "")
+        text = payload.get("text", "")
+        content = (title + "\n" if title else "") + text
+        results.append(
+            {
+                "content": content.strip(),
+                "source": f"qdrant:bm25:{collection}:{h.id}",
+                "score": float(h.score or 0.0),
+            }
+        )
+
     return results

@@ -1,5 +1,6 @@
 import os
 import importlib
+import uuid
 
 
 def test_qdrant_vector_search_returns_demo_results():
@@ -10,7 +11,7 @@ def test_qdrant_vector_search_returns_demo_results():
 
     # Use dedicated test collection so we don't interfere with real data.
     os.environ["QDRANT_URL"] = os.environ.get("QDRANT_URL", "http://localhost:6335")
-    os.environ["QDRANT_COLLECTION"] = "fin_deep_research_test"
+    os.environ["QDRANT_COLLECTION"] = f"fin_deep_research_test_{uuid.uuid4().hex[:8]}"
 
     import app.core.config as config
     import app.tools.embeddings as embeddings
@@ -26,3 +27,5 @@ def test_qdrant_vector_search_returns_demo_results():
     assert all(isinstance(r.get("content"), str) and r.get("content") for r in results)
     assert all(isinstance(r.get("source"), str) and r.get("source") for r in results)
     assert all(isinstance(r.get("score"), float) for r in results)
+    assert any(str(r.get("source") or "").startswith("qdrant:dense:") for r in results)
+    assert any(str(r.get("source") or "").startswith("qdrant:bm25:") for r in results)
