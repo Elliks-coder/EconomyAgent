@@ -23,3 +23,5 @@ apscheduler
 psycopg[binary]
 docling
 tiktoken
+fastembed
+jieba
