@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import json
 import re
+import sys
+import time
 import uuid
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
@@ -186,6 +189,8 @@ def _extract_relations_with_llm(
     company_mentions: list[dict[str, str]],
     meta: dict[str, Any],
     model: str,
+    timeout_s: float | None = None,
+    max_completion_tokens: int | None = 512,
 ) -> list[dict[str, Any]]:
     """
     LLM-based relation extraction.
@@ -235,7 +240,13 @@ def _extract_relations_with_llm(
     from langchain_core.output_parsers import StrOutputParser
     from langchain_core.prompts import ChatPromptTemplate
 
-    llm = get_llm(temperature=0.0, max_retries=2, model=model)
+    llm = get_llm(
+        temperature=0.0,
+        max_retries=2,
+        model=model,
+        timeout=timeout_s,
+        max_completion_tokens=max_completion_tokens,
+    )
     user_content = json.dumps(
         {
             "meta": meta,
@@ -311,6 +322,11 @@ def extract_relations_to_neo4j_from_qdrant(
     registry: Optional[CompanyRegistry] = None,
     anchor_codes: Optional[Set[str]] = None,
     model: Optional[str] = None,
+    llm_workers: int = 1,
+    llm_timeout_s: float | None = 90.0,
+    max_llm_calls: int = 0,
+    max_chunks_per_doc: int = 0,
+    verbose: bool = False,
     extractor: Optional[
         Callable[[Any], List[Dict[str, Any]]]
         | Callable[..., List[Dict[str, Any]]]
@@ -332,6 +348,8 @@ def extract_relations_to_neo4j_from_qdrant(
         "ingested_involved_in": 0,
         "skipped_unanchored": 0,
         "skipped_no_signal": 0,
+        "skipped_llm_cap": 0,
+        "skipped_chunk_cap": 0,
         "skipped_low_confidence": 0,
         "skipped_bad_evidence": 0,
         "errors": 0,
@@ -351,163 +369,22 @@ def extract_relations_to_neo4j_from_qdrant(
         samples.append(" ".join(parts))
         stats["error_samples"] = samples
 
-    registry = registry or _default_registry()
-    anchor_codes = set(anchor_codes or (registry.code_to_name or {}).keys())
-    anchor_names = set((registry.name_to_code or {}).keys()) | set((registry.code_to_name or {}).values())
-    # For fast membership checks on evidence edges.
-    anchor_company_keys = set()
-    for c in anchor_codes:
-        c = str(c or "").strip()
-        if c:
-            anchor_company_keys.add(f"code:{c}")
-            name = registry.lookup_name(c)
-            if name:
-                anchor_company_keys.add(f"name:{name}")
-    for n in anchor_names:
-        n = str(n or "").strip()
-        if n:
-            anchor_company_keys.add(f"name:{n}")
+    def log(msg: str) -> None:
+        if not verbose:
+            return
+        ts = time.strftime("%H:%M:%S")
+        print(f"[{ts}] {msg}", file=sys.stderr, flush=True)
 
-    client = _qdrant_client()
-    collection = settings.QDRANT_COLLECTION
-    if not client.collection_exists(collection):
-        return stats
-
-    try:
-        neo4j_store.ensure_schema()
-    except Exception as e:
-        record_error("ensure_schema", e)
-        return stats
-
-    extractor_fn = extractor
-
-    for payload in _iter_qdrant_points(
-        client=client, collection=collection, sources=sources, max_points=int(max_points)
-    ):
-        stats["scanned_points"] += 1
-        doc_id = str(payload.get("doc_id") or "").strip()
-        if not doc_id:
-            continue
-
-        company_nodes = payload.get("company_nodes") or []
-        company_nodes = [str(c).strip() for c in company_nodes if str(c or "").strip()]
-        mentioned_aliases = payload.get("mentioned_aliases") or []
-        mentioned_aliases = [str(a).strip() for a in mentioned_aliases if str(a or "").strip()]
-
-        has_anchor = False
-        if anchor_codes and (set(company_nodes) & set(anchor_codes)):
-            has_anchor = True
-        if (not has_anchor) and anchor_names and (set(mentioned_aliases) & set(anchor_names)):
-            has_anchor = True
-        if not has_anchor:
-            stats["skipped_unanchored"] += 1
-            continue
-
-        text = str(payload.get("text") or "")
-        if not text.strip():
-            continue
-
-        chunk_kind = str(payload.get("chunk_kind") or "")
-        chunk_index = int(payload.get("chunk_index") or 0)
-        notice_date = str(payload.get("notice_date") or "").strip()
-        source_url = str(payload.get("source_url") or "").strip()
-        source = str(payload.get("source") or "").strip() or "qdrant"
-        title = str(payload.get("title") or "").strip()
-        stock_code = str(payload.get("stock_code") or "").strip() or None
-        stock_name = str(payload.get("stock_name") or "").strip() or None
-
-        company_mentions: list[dict[str, str]] = []
-        for code in company_nodes:
-            company_mentions.append({"code": code, "name": registry.lookup_name(code) or ""})
-
-        meta = {
-            "doc_id": doc_id,
-            "chunk_kind": chunk_kind,
-            "chunk_index": chunk_index,
-            "notice_date": notice_date,
-            "source_url": source_url,
-            "title": title,
-            "source": source,
-        }
-
-        try:
-            # Always ensure the doc-level Event exists and basic INVOLVED_IN edges are present.
-            if title and source_url:
-                neo4j_store.upsert_event(
-                    key=doc_id,
-                    title=title,
-                    notice_date=notice_date or None,
-                    source=source,
-                    source_url=source_url,
-                    props={"stock_code": stock_code or "", "stock_name": stock_name or ""},
-                )
-            if stock_code:
-                issuer_key = neo4j_store.upsert_company(
-                    name=stock_name or stock_code,
-                    code=stock_code,
-                    tags=["tech_top50"] if stock_code in anchor_codes else [],
-                )
-                rel_key = _make_rel_key(
-                    doc_id=doc_id,
-                    chunk_kind="event",
-                    chunk_index=0,
-                    rel_type="INVOLVED_IN",
-                    from_key=issuer_key,
-                    to_key=str(doc_id),
-                    evidence="issuer",
-                )
-                neo4j_store.merge_relation_with_key(
-                    from_key=issuer_key,
-                    rel_type="INVOLVED_IN",
-                    to_key=str(doc_id),
-                    rel_key=rel_key,
-                    props={"key": rel_key, "role": "issuer", "doc_id": doc_id, "source_url": source_url, "notice_date": notice_date},
-                )
-                stats["ingested_involved_in"] += 1
-            for c in company_nodes:
-                if stock_code and c == stock_code:
-                    continue
-                ck = neo4j_store.upsert_company(
-                    name=registry.lookup_name(c) or c,
-                    code=c,
-                    tags=["tech_top50"] if c in anchor_codes else ["mentioned"],
-                )
-                rel_key = _make_rel_key(
-                    doc_id=doc_id,
-                    chunk_kind="event",
-                    chunk_index=0,
-                    rel_type="INVOLVED_IN",
-                    from_key=ck,
-                    to_key=str(doc_id),
-                    evidence="mentioned",
-                )
-                neo4j_store.merge_relation_with_key(
-                    from_key=ck,
-                    rel_type="INVOLVED_IN",
-                    to_key=str(doc_id),
-                    rel_key=rel_key,
-                    props={"key": rel_key, "role": "mentioned", "doc_id": doc_id, "source_url": source_url, "notice_date": notice_date},
-                )
-                stats["ingested_involved_in"] += 1
-
-            # Candidate gating (only for real LLM extraction).
-            if extractor_fn is None and not _should_call_llm(text=text, company_nodes=company_nodes):
-                stats["skipped_no_signal"] += 1
-                continue
-
-            if extractor_fn is not None:
-                rels = extractor_fn(text=text, company_mentions=company_mentions, meta=meta)
-            else:
-                rels = _extract_relations_with_llm(
-                    text=text,
-                    company_mentions=company_mentions,
-                    meta=meta,
-                    model=str(model or settings.REL_EXTRACT_MODEL or settings.MODEL_NAME),
-                )
-                stats["llm_calls"] += 1
-        except Exception as e:
-            record_error("extract", e, doc_id=doc_id)
-            continue
+    def ingest_relations_for_ctx(*, rels: list[dict[str, Any]], ctx: dict[str, Any]) -> None:
+        """
+        Ingest LLM-extracted relations for one chunk context into Neo4j.
+        """
+        text = str(ctx.get("text") or "")
+        doc_id = str(ctx.get("doc_id") or "")
+        chunk_kind = str(ctx.get("chunk_kind") or "")
+        chunk_index = int(ctx.get("chunk_index") or 0)
+        notice_date = str(ctx.get("notice_date") or "").strip()
+        source_url = str(ctx.get("source_url") or "").strip()
 
         stats["processed_points"] += 1
         stats["extracted_relations"] += len(rels or [])
@@ -531,8 +408,8 @@ def extract_relations_to_neo4j_from_qdrant(
                 from_ent = (rel or {}).get("from") or {}
                 to_ent = (rel or {}).get("to") or {}
 
-                from_key, from_type = _upsert_entity(from_ent, registry=registry, meta=meta)
-                to_key, to_type = _upsert_entity(to_ent, registry=registry, meta=meta)
+                from_key, from_type = _upsert_entity(from_ent, registry=registry, meta=dict(ctx.get("meta") or {}))
+                to_key, to_type = _upsert_entity(to_ent, registry=registry, meta=dict(ctx.get("meta") or {}))
 
                 # Keep only relations involving at least one anchor company.
                 if not (
@@ -568,7 +445,7 @@ def extract_relations_to_neo4j_from_qdrant(
                         "source_url": source_url,
                         "evidence": evidence,
                         "confidence": conf,
-                        "method": "llm" if extractor_fn is None else "extractor",
+                        "method": ctx.get("method") or "llm",
                         "symmetric": rel_type in _SYMMETRIC_REL_TYPES,
                         "from_entity_type": from_type,
                         "to_entity_type": to_type,
@@ -585,6 +462,423 @@ def extract_relations_to_neo4j_from_qdrant(
                 stats["ingested_relations"] += 1
             except Exception as e:
                 record_error("ingest_relation", e, doc_id=doc_id)
+
+    registry = registry or _default_registry()
+    anchor_codes = set(anchor_codes or (registry.code_to_name or {}).keys())
+    anchor_names = set((registry.name_to_code or {}).keys()) | set((registry.code_to_name or {}).values())
+    # For fast membership checks on evidence edges.
+    anchor_company_keys = set()
+    for c in anchor_codes:
+        c = str(c or "").strip()
+        if c:
+            anchor_company_keys.add(f"code:{c}")
+            name = registry.lookup_name(c)
+            if name:
+                anchor_company_keys.add(f"name:{name}")
+    for n in anchor_names:
+        n = str(n or "").strip()
+        if n:
+            anchor_company_keys.add(f"name:{n}")
+
+    client = _qdrant_client()
+    collection = settings.QDRANT_COLLECTION
+    if not client.collection_exists(collection):
+        return stats
+
+    try:
+        neo4j_store.ensure_schema()
+    except Exception as e:
+        record_error("ensure_schema", e)
+        return stats
+
+    extractor_fn = extractor
+    model_name = str(model or settings.REL_EXTRACT_MODEL or settings.MODEL_NAME)
+
+    llm_workers = int(llm_workers or 1)
+    max_llm_calls = int(max_llm_calls or 0)
+    max_chunks_per_doc = int(max_chunks_per_doc or 0)
+
+    # Track per-doc INVOLVED_IN edges so we don't spam Neo4j with duplicate merges.
+    involved_codes_by_doc: dict[str, set[str]] = {}
+
+    # Track how many chunks we've sent to the LLM per doc to keep runtime/cost bounded.
+    llm_chunks_by_doc: dict[str, int] = {}
+
+    def _upsert_involved_in_edges(
+        *,
+        doc_id: str,
+        title: str,
+        notice_date: str,
+        source: str,
+        source_url: str,
+        stock_code: str | None,
+        stock_name: str | None,
+        company_nodes: list[str],
+    ) -> None:
+        if title and source_url:
+            neo4j_store.upsert_event(
+                key=doc_id,
+                title=title,
+                notice_date=notice_date or None,
+                source=source,
+                source_url=source_url,
+                props={"stock_code": stock_code or "", "stock_name": stock_name or ""},
+            )
+
+        seen = involved_codes_by_doc.setdefault(doc_id, set())
+
+        if stock_code and stock_code not in seen:
+            issuer_key = neo4j_store.upsert_company(
+                name=stock_name or stock_code,
+                code=stock_code,
+                tags=["tech_top50"] if stock_code in anchor_codes else [],
+            )
+            rel_key = _make_rel_key(
+                doc_id=doc_id,
+                chunk_kind="event",
+                chunk_index=0,
+                rel_type="INVOLVED_IN",
+                from_key=issuer_key,
+                to_key=str(doc_id),
+                evidence="issuer",
+            )
+            neo4j_store.merge_relation_with_key(
+                from_key=issuer_key,
+                rel_type="INVOLVED_IN",
+                to_key=str(doc_id),
+                rel_key=rel_key,
+                props={
+                    "key": rel_key,
+                    "role": "issuer",
+                    "doc_id": doc_id,
+                    "source_url": source_url,
+                    "notice_date": notice_date,
+                },
+            )
+            stats["ingested_involved_in"] += 1
+            seen.add(stock_code)
+
+        for c in company_nodes or []:
+            c = str(c or "").strip()
+            if not c or (stock_code and c == stock_code) or c in seen:
+                continue
+            ck = neo4j_store.upsert_company(
+                name=registry.lookup_name(c) or c,
+                code=c,
+                tags=["tech_top50"] if c in anchor_codes else ["mentioned"],
+            )
+            rel_key = _make_rel_key(
+                doc_id=doc_id,
+                chunk_kind="event",
+                chunk_index=0,
+                rel_type="INVOLVED_IN",
+                from_key=ck,
+                to_key=str(doc_id),
+                evidence="mentioned",
+            )
+            neo4j_store.merge_relation_with_key(
+                from_key=ck,
+                rel_type="INVOLVED_IN",
+                to_key=str(doc_id),
+                rel_key=rel_key,
+                props={
+                    "key": rel_key,
+                    "role": "mentioned",
+                    "doc_id": doc_id,
+                    "source_url": source_url,
+                    "notice_date": notice_date,
+                },
+            )
+            stats["ingested_involved_in"] += 1
+            seen.add(c)
+
+    def _maybe_skip_llm_for_doc(doc_id: str) -> bool:
+        if max_chunks_per_doc <= 0:
+            return False
+        cur = int(llm_chunks_by_doc.get(doc_id, 0) or 0)
+        if cur >= max_chunks_per_doc:
+            return True
+        llm_chunks_by_doc[doc_id] = cur + 1
+        return False
+
+    def _build_ctx(*, doc_id: str, text: str, chunk_kind: str, chunk_index: int, notice_date: str, source_url: str, meta: dict[str, Any], method: str) -> dict[str, Any]:
+        return {
+            "doc_id": doc_id,
+            "text": text,
+            "chunk_kind": chunk_kind,
+            "chunk_index": chunk_index,
+            "notice_date": notice_date,
+            "source_url": source_url,
+            "meta": meta,
+            "method": method,
+        }
+
+    def _iter_points():
+        return _iter_qdrant_points(
+            client=client,
+            collection=collection,
+            sources=sources,
+            max_points=int(max_points),
+        )
+
+    if extractor_fn is None and llm_workers > 1:
+        pending: dict[Future, dict[str, Any]] = {}
+        max_pending = max(int(llm_workers) * 2, 4)
+
+        def drain_pending(*, block: bool) -> None:
+            if not pending:
+                return
+            done, _ = wait(
+                pending.keys(),
+                timeout=None if block else 0,
+                return_when=FIRST_COMPLETED,
+            )
+            for fut in done:
+                ctx = pending.pop(fut, None)
+                if not ctx:
+                    continue
+                doc_id = str(ctx.get("doc_id") or "")
+                try:
+                    rels = fut.result()
+                except Exception as e:
+                    record_error("extract", e, doc_id=doc_id)
+                    continue
+                ingest_relations_for_ctx(rels=list(rels or []), ctx=ctx)
+                log(
+                    f"relation-extract processed={stats['processed_points']} llm_calls={stats['llm_calls']} "
+                    f"ingested_relations={stats['ingested_relations']}"
+                )
+
+        with ThreadPoolExecutor(max_workers=int(llm_workers)) as executor:
+            for payload in _iter_points():
+                stats["scanned_points"] += 1
+                doc_id = str(payload.get("doc_id") or "").strip()
+                if not doc_id:
+                    continue
+
+                company_nodes = payload.get("company_nodes") or []
+                company_nodes = [str(c).strip() for c in company_nodes if str(c or "").strip()]
+                mentioned_aliases = payload.get("mentioned_aliases") or []
+                mentioned_aliases = [str(a).strip() for a in mentioned_aliases if str(a or "").strip()]
+
+                has_anchor = False
+                if anchor_codes and (set(company_nodes) & set(anchor_codes)):
+                    has_anchor = True
+                if (not has_anchor) and anchor_names and (set(mentioned_aliases) & set(anchor_names)):
+                    has_anchor = True
+                if not has_anchor:
+                    stats["skipped_unanchored"] += 1
+                    drain_pending(block=False)
+                    continue
+
+                text = str(payload.get("text") or "")
+                if not text.strip():
+                    drain_pending(block=False)
+                    continue
+
+                chunk_kind = str(payload.get("chunk_kind") or "")
+                chunk_index = int(payload.get("chunk_index") or 0)
+                notice_date = str(payload.get("notice_date") or "").strip()
+                source_url = str(payload.get("source_url") or "").strip()
+                source = str(payload.get("source") or "").strip() or "qdrant"
+                title = str(payload.get("title") or "").strip()
+                stock_code = str(payload.get("stock_code") or "").strip() or None
+                stock_name = str(payload.get("stock_name") or "").strip() or None
+
+                company_mentions: list[dict[str, str]] = []
+                for code in company_nodes:
+                    company_mentions.append({"code": code, "name": registry.lookup_name(code) or ""})
+
+                meta = {
+                    "doc_id": doc_id,
+                    "chunk_kind": chunk_kind,
+                    "chunk_index": chunk_index,
+                    "notice_date": notice_date,
+                    "source_url": source_url,
+                    "title": title,
+                    "source": source,
+                }
+
+                try:
+                    _upsert_involved_in_edges(
+                        doc_id=doc_id,
+                        title=title,
+                        notice_date=notice_date,
+                        source=source,
+                        source_url=source_url,
+                        stock_code=stock_code,
+                        stock_name=stock_name,
+                        company_nodes=company_nodes,
+                    )
+                except Exception as e:
+                    record_error("extract", e, doc_id=doc_id)
+                    drain_pending(block=False)
+                    continue
+
+                # Candidate gating.
+                if not _should_call_llm(text=text, company_nodes=company_nodes):
+                    stats["skipped_no_signal"] += 1
+                    drain_pending(block=False)
+                    continue
+
+                if max_llm_calls > 0 and int(stats["llm_calls"] or 0) >= max_llm_calls:
+                    stats["skipped_llm_cap"] += 1
+                    drain_pending(block=False)
+                    continue
+
+                if _maybe_skip_llm_for_doc(doc_id):
+                    stats["skipped_chunk_cap"] += 1
+                    drain_pending(block=False)
+                    continue
+
+                ctx = _build_ctx(
+                    doc_id=doc_id,
+                    text=text,
+                    chunk_kind=chunk_kind,
+                    chunk_index=chunk_index,
+                    notice_date=notice_date,
+                    source_url=source_url,
+                    meta=meta,
+                    method="llm",
+                )
+
+                fut = executor.submit(
+                    _extract_relations_with_llm,
+                    text=text,
+                    company_mentions=company_mentions,
+                    meta=meta,
+                    model=model_name,
+                    timeout_s=llm_timeout_s,
+                    max_completion_tokens=512,
+                )
+                pending[fut] = ctx
+                stats["llm_calls"] += 1
+                log(f"relation-extract queued llm_calls={stats['llm_calls']} doc={doc_id} chunk={chunk_kind}:{chunk_index}")
+
+                drain_pending(block=False)
+                while len(pending) >= max_pending:
+                    drain_pending(block=True)
+
+            while pending:
+                drain_pending(block=True)
+    else:
+        for payload in _iter_points():
+            stats["scanned_points"] += 1
+            doc_id = str(payload.get("doc_id") or "").strip()
+            if not doc_id:
+                continue
+
+            company_nodes = payload.get("company_nodes") or []
+            company_nodes = [str(c).strip() for c in company_nodes if str(c or "").strip()]
+            mentioned_aliases = payload.get("mentioned_aliases") or []
+            mentioned_aliases = [str(a).strip() for a in mentioned_aliases if str(a or "").strip()]
+
+            has_anchor = False
+            if anchor_codes and (set(company_nodes) & set(anchor_codes)):
+                has_anchor = True
+            if (not has_anchor) and anchor_names and (set(mentioned_aliases) & set(anchor_names)):
+                has_anchor = True
+            if not has_anchor:
+                stats["skipped_unanchored"] += 1
+                continue
+
+            text = str(payload.get("text") or "")
+            if not text.strip():
+                continue
+
+            chunk_kind = str(payload.get("chunk_kind") or "")
+            chunk_index = int(payload.get("chunk_index") or 0)
+            notice_date = str(payload.get("notice_date") or "").strip()
+            source_url = str(payload.get("source_url") or "").strip()
+            source = str(payload.get("source") or "").strip() or "qdrant"
+            title = str(payload.get("title") or "").strip()
+            stock_code = str(payload.get("stock_code") or "").strip() or None
+            stock_name = str(payload.get("stock_name") or "").strip() or None
+
+            company_mentions: list[dict[str, str]] = []
+            for code in company_nodes:
+                company_mentions.append({"code": code, "name": registry.lookup_name(code) or ""})
+
+            meta = {
+                "doc_id": doc_id,
+                "chunk_kind": chunk_kind,
+                "chunk_index": chunk_index,
+                "notice_date": notice_date,
+                "source_url": source_url,
+                "title": title,
+                "source": source,
+            }
+
+            try:
+                _upsert_involved_in_edges(
+                    doc_id=doc_id,
+                    title=title,
+                    notice_date=notice_date,
+                    source=source,
+                    source_url=source_url,
+                    stock_code=stock_code,
+                    stock_name=stock_name,
+                    company_nodes=company_nodes,
+                )
+            except Exception as e:
+                record_error("extract", e, doc_id=doc_id)
+                continue
+
+            # Candidate gating (only for real LLM extraction).
+            if extractor_fn is None and not _should_call_llm(text=text, company_nodes=company_nodes):
+                stats["skipped_no_signal"] += 1
+                continue
+
+            try:
+                if extractor_fn is not None:
+                    rels = extractor_fn(text=text, company_mentions=company_mentions, meta=meta)
+                    ctx = _build_ctx(
+                        doc_id=doc_id,
+                        text=text,
+                        chunk_kind=chunk_kind,
+                        chunk_index=chunk_index,
+                        notice_date=notice_date,
+                        source_url=source_url,
+                        meta=meta,
+                        method="extractor",
+                    )
+                    ingest_relations_for_ctx(rels=list(rels or []), ctx=ctx)
+                    continue
+
+                if max_llm_calls > 0 and int(stats["llm_calls"] or 0) >= max_llm_calls:
+                    stats["skipped_llm_cap"] += 1
+                    continue
+
+                if _maybe_skip_llm_for_doc(doc_id):
+                    stats["skipped_chunk_cap"] += 1
+                    continue
+
+                rels = _extract_relations_with_llm(
+                    text=text,
+                    company_mentions=company_mentions,
+                    meta=meta,
+                    model=model_name,
+                    timeout_s=llm_timeout_s,
+                    max_completion_tokens=512,
+                )
+                stats["llm_calls"] += 1
+                ctx = _build_ctx(
+                    doc_id=doc_id,
+                    text=text,
+                    chunk_kind=chunk_kind,
+                    chunk_index=chunk_index,
+                    notice_date=notice_date,
+                    source_url=source_url,
+                    meta=meta,
+                    method="llm",
+                )
+                ingest_relations_for_ctx(rels=list(rels or []), ctx=ctx)
+                log(
+                    f"relation-extract processed={stats['processed_points']} llm_calls={stats['llm_calls']} "
+                    f"ingested_relations={stats['ingested_relations']}"
+                )
+            except Exception as e:
+                record_error("extract", e, doc_id=doc_id)
 
     try:
         neo4j_store.close_driver()

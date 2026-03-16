@@ -153,6 +153,35 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="Override relation extraction model (default: REL_EXTRACT_MODEL)",
     )
+    relex.add_argument(
+        "--workers",
+        type=int,
+        default=4,
+        help="LLM concurrency (threads). Set to 1 to disable concurrency.",
+    )
+    relex.add_argument(
+        "--llm-timeout-s",
+        type=float,
+        default=90.0,
+        help="Per LLM request timeout in seconds (use 0 to disable).",
+    )
+    relex.add_argument(
+        "--max-llm-calls",
+        type=int,
+        default=0,
+        help="Hard cap for LLM calls (0 = unlimited).",
+    )
+    relex.add_argument(
+        "--max-chunks-per-doc",
+        type=int,
+        default=2,
+        help="Cap LLM calls per doc_id to control runtime/cost (0 = unlimited).",
+    )
+    relex.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Print progress logs to stderr.",
+    )
     return p
 
 
@@ -231,11 +260,17 @@ def main(argv: List[str] | None = None) -> int:
     if args.command == "graph-extract-relations-qdrant":
         sources = [s.strip() for s in str(args.sources or "").split(",") if s.strip()] or None
         model = str(args.model or "").strip() or None
+        llm_timeout_s = float(args.llm_timeout_s) if float(args.llm_timeout_s or 0) > 0 else None
         stats = extract_relations_to_neo4j_from_qdrant(
             max_points=int(args.max_points),
             sources=sources,
             min_confidence=float(args.min_confidence),
             model=model,
+            llm_workers=int(args.workers),
+            llm_timeout_s=llm_timeout_s,
+            max_llm_calls=int(args.max_llm_calls),
+            max_chunks_per_doc=int(args.max_chunks_per_doc),
+            verbose=bool(args.verbose),
         )
         print(json.dumps(stats, ensure_ascii=False, indent=2))
         return 0

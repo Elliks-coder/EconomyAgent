@@ -44,6 +44,7 @@
 
 2026-03-16
 - Fix graph relation extraction CLI crash: ChatPromptTemplate no longer treats JSON braces in the system prompt as template variables (regression test added).
+- Speed up Neo4j graph injection from Qdrant: add LLM concurrency (`--workers`), per-doc chunk cap (`--max-chunks-per-doc`, default 2), and LLM timeout/caps to prevent "stuck" runs; support `--verbose` progress logs.
 --------------------------------------------------------------------------------
 
 # Directory Structure (Current)

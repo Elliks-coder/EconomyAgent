@@ -148,6 +148,11 @@ def test_ingest_cli_dispatches_to_graph_relation_extract_pipeline(monkeypatch):
         assert sources == ["cninfo"]
         assert float(min_confidence) == 0.7
         assert model == "qwen3.5-flash"
+        assert int(kwargs.get("llm_workers")) == 4
+        assert float(kwargs.get("llm_timeout_s")) == 90.0
+        assert int(kwargs.get("max_llm_calls")) == 0
+        assert int(kwargs.get("max_chunks_per_doc")) == 2
+        assert bool(kwargs.get("verbose")) is False
         return {"ingested_relations": 0}
 
     monkeypatch.setattr(cli, "extract_relations_to_neo4j_from_qdrant", _fake_extract)
