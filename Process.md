@@ -47,6 +47,17 @@
 - Speed up Neo4j graph injection from Qdrant: add LLM concurrency (`--workers`), per-doc chunk cap (`--max-chunks-per-doc`, default 2), and LLM timeout/caps to prevent "stuck" runs; support `--verbose` progress logs.
 --------------------------------------------------------------------------------
 
+2026-03-16
+- Add Qdrant hybrid storage: each Point stores both `dense` (DashScope `text-embedding-v3`) and `bm25` (FastEmbed sparse) vectors in the same collection.
+- Add BM25 keyword recall: Qdrant retrieval now emits two ranked lists (`qdrant:dense:*` and `qdrant:bm25:*`) without early fusion (global fusion happens later).
+- Add global RRF fusion in `reranker.py` to fuse results across Qdrant/graph/web/fin_api (dedup by canonical key, prefer qdrant dense as representative).
+- Retriever now prefixes sources for grouping: `web:*`, `fin_api:*`, `graph:*` (vector remains `qdrant:*`).
+- Add migration CLI to backfill BM25 into a new hybrid collection without re-embedding dense vectors:
+  - `python -m app.ingest.cli qdrant-backfill-bm25 --src fin_deep_research --dst fin_deep_research_hybrid`
+- Update `backend/.env.example` default `QDRANT_COLLECTION` to `fin_deep_research_hybrid`.
+- Add tests: BM25 helper, RRF reranker, CLI dispatch updates.
+--------------------------------------------------------------------------------
+
 # Directory Structure (Current)
 ```text
 EconomyAgent/
@@ -64,11 +75,15 @@ EconomyAgent/
         pipelines/
           neo4j_backfill_from_qdrant.py
           neo4j_relation_extract_from_qdrant.py
+          qdrant_backfill_bm25.py
         sources/
         stores/
       tools/
+        bm25_sparse.py
       utils/
     tests/
+      test_bm25_sparse.py
+      test_reranker_rrf.py
       fixtures/
   docs/
     superpowers/
