@@ -9,11 +9,14 @@ from qdrant_client.models import (
     FieldCondition,
     Filter,
     MatchValue,
+    Modifier,
     PointStruct,
+    SparseVectorParams,
     VectorParams,
 )
 
 from app.core.config import settings
+from app.tools.bm25_sparse import bm25_embed_texts
 from app.tools.embeddings import embed_texts
 
 
@@ -24,24 +27,69 @@ def _client() -> QdrantClient:
     return QdrantClient(url=settings.QDRANT_URL, api_key=settings.QDRANT_API_KEY)
 
 
-def _ensure_collection(client: QdrantClient, collection: str, vector_size: int) -> None:
+def _collection_mode_from_info(info: Any) -> str:
+    """
+    Returns one of:
+    - "legacy": single unnamed dense vector
+    - "named": named dense vectors (no sparse)
+    - "hybrid": named dense vectors + sparse vectors (bm25)
+    """
+    params = getattr(getattr(info, "config", None), "params", None)
+    vectors = getattr(params, "vectors", None)
+    sparse_vectors = getattr(params, "sparse_vectors", None)
+
+    named = isinstance(vectors, dict)
+    has_sparse = isinstance(sparse_vectors, dict) and bool(sparse_vectors)
+
+    if named and has_sparse:
+        return "hybrid"
+    if named:
+        return "named"
+    return "legacy"
+
+
+def _dense_vector_size_from_info(info: Any) -> int | None:
+    params = getattr(getattr(info, "config", None), "params", None)
+    vectors = getattr(params, "vectors", None)
+
+    if isinstance(vectors, dict):
+        vp = vectors.get("dense") if vectors else None
+        if vp is None and vectors:
+            vp = next(iter(vectors.values()))
+        size = getattr(vp, "size", None) if vp is not None else None
+        return int(size) if size else None
+
+    size = getattr(vectors, "size", None)
+    return int(size) if size else None
+
+
+def _ensure_collection(client: QdrantClient, collection: str, vector_size: int) -> str:
+    """
+    Ensures a collection exists and returns its vector mode.
+
+    New collections are created as hybrid (dense + bm25 sparse) by default.
+    Existing collections are kept as-is to avoid breaking already-ingested data.
+    """
     if client.collection_exists(collection):
-        # Guardrail: fail loudly if vector size mismatches to avoid silent corruption.
         info = client.get_collection(collection_name=collection)
-        existing_size = getattr(getattr(info, "config", None), "params", None)
-        existing_size = getattr(getattr(existing_size, "vectors", None), "size", None)
+
+        # Guardrail: fail loudly if vector size mismatches to avoid silent corruption.
+        existing_size = _dense_vector_size_from_info(info)
         if existing_size and int(existing_size) != int(vector_size):
             raise ValueError(
                 f"Qdrant collection '{collection}' already exists with vector size {existing_size}, "
                 f"but current embedding size is {vector_size}. "
                 f"Use a new QDRANT_COLLECTION name or recreate the collection."
             )
-        return
+
+        return _collection_mode_from_info(info)
 
     client.create_collection(
         collection_name=collection,
-        vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
+        vectors_config={"dense": VectorParams(size=vector_size, distance=Distance.COSINE)},
+        sparse_vectors_config={"bm25": SparseVectorParams(modifier=Modifier.IDF)},
     )
+    return "hybrid"
 
 
 def _make_point_id(*, doc_id: str, chunk_kind: str, chunk_index: int) -> str:
@@ -75,7 +123,11 @@ def upsert_text_chunks(
 
     client = _client()
     collection = settings.QDRANT_COLLECTION
-    _ensure_collection(client, collection, vector_size)
+    mode = _ensure_collection(client, collection, vector_size)
+
+    bm25_vectors = bm25_embed_texts(chunks) if mode == "hybrid" else []
+    if bm25_vectors and len(bm25_vectors) != len(chunks):
+        raise ValueError("BM25 sparse vectors length mismatch")
 
     points: list[PointStruct] = []
     ids: list[str] = []
@@ -104,10 +156,17 @@ def upsert_text_chunks(
                 continue
             payload[k] = v
 
+        if mode == "hybrid":
+            vec: Any = {"dense": vectors[idx], "bm25": bm25_vectors[idx]}
+        elif mode == "named":
+            vec = {"dense": vectors[idx]}
+        else:
+            vec = vectors[idx]
+
         points.append(
             PointStruct(
                 id=point_id,
-                vector=vectors[idx],
+                vector=vec,
                 payload=payload,
             )
         )

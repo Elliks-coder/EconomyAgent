@@ -64,6 +64,12 @@ def test_qdrant_store_upsert_is_idempotent_and_doc_filter_works():
     assert qdrant_store.doc_has_points(doc_id) is True
     assert qdrant_store.count_doc_points(doc_id) == 2
 
+    # Sanity: collection exists.
+    from qdrant_client import QdrantClient
+
+    client = QdrantClient(url=config.settings.QDRANT_URL, api_key=config.settings.QDRANT_API_KEY)
+    assert client.collection_exists(config.settings.QDRANT_COLLECTION) is True
+
 
 def test_qdrant_store_doc_has_chunk_kind_and_count_by_kind_work():
     os.environ["EMBEDDINGS_MODE"] = "local"
