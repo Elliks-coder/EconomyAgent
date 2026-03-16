@@ -223,13 +223,51 @@ Implementation notes:
 ```python
 from app.tools.bm25_sparse import bm25_embed_texts
 
-dense_vecs = embed_texts([...])
-bm25_vecs = bm25_embed_texts([...])
-PointStruct(id=..., vector={"dense": dense_vecs[i], "bm25": bm25_vecs[i]}, payload=...)
+dense_vecs = embed_texts([d["text"] for d in DEMO_DOCS])
+bm25_vecs = bm25_embed_texts([d["text"] for d in DEMO_DOCS])
+
+points: list[PointStruct] = []
+for i, doc in enumerate(DEMO_DOCS):
+    payload = {
+        "title": doc["title"],
+        "text": doc["text"],
+        "source": "demo_seed",
+        "doc_id": doc["id"],
+    }
+    points.append(
+        PointStruct(
+            id=i + 1,
+            vector={"dense": dense_vecs[i], "bm25": bm25_vecs[i]},
+            payload=payload,
+        )
+    )
+
+client.upsert(collection_name=collection, points=points)
 ```
 - `search_vector()` does:
-  - dense query: `query_points(query=dense_query, using="dense", ...)`
-  - bm25 query: `query_points(query=bm25_query, using="bm25", ...)`
+  - dense query:
+```python
+dense_hits = client.query_points(
+    collection_name=collection,
+    query=dense_query,
+    using="dense",
+    query_filter=q_filter,
+    limit=max_results,
+    with_payload=True,
+).points or []
+```
+  - bm25 query:
+```python
+bm25_query = bm25_embed_texts([query])[0]
+bm25_hits = client.query_points(
+    collection_name=collection,
+    query=bm25_query,
+    using="bm25",
+    query_filter=q_filter,
+    limit=max_results,
+    with_payload=True,
+).points or []
+```
   - merges both lists (still returns `List[Dict]` for backwards compatibility)
 - Each returned item uses a stable source ID:
   - `qdrant:dense:<collection>:<point_id>`
@@ -379,7 +417,43 @@ Expected: FAIL
 Behavior:
 - Create dst hybrid collection if missing (schema from spec)
 - Scroll src points with payload + vectors:
-  - `client.scroll(collection_name=src, with_vectors=True, with_payload=True, limit=batch_size, offset=...)`
+```python
+offset = None
+while True:
+    records, offset = client.scroll(
+        collection_name=src,
+        with_vectors=True,
+        with_payload=True,
+        limit=batch_size,
+        offset=offset,
+    )
+    if not records:
+        break
+
+    texts = [str((r.payload or {}).get("text") or "") for r in records]
+    bm25_vecs = bm25_embed_texts(texts)
+
+    points: list[PointStruct] = []
+    for i, r in enumerate(records):
+        payload = r.payload or {}
+        vec = r.vector
+        dense_vec = vec.get("dense") if isinstance(vec, dict) else vec
+        if dense_vec is None:
+            continue
+        points.append(
+            PointStruct(
+                id=r.id,
+                vector={"dense": dense_vec, "bm25": bm25_vecs[i]},
+                payload=payload,
+            )
+        )
+
+    if points:
+        client.upsert(collection_name=dst, points=points)
+
+    if offset is None:
+        break
+```
 - For each record:
   - dense vector from record.vector (legacy list or named dict)
   - bm25 sparse from payload["text"]
@@ -436,4 +510,3 @@ Expected: PASS
 git add backend/.env.example Process.md
 git commit -m "docs: document hybrid qdrant bm25 config and process log"
 ```
-
