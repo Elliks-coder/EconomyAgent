@@ -245,9 +245,11 @@ def _extract_relations_with_llm(
         ensure_ascii=False,
     )
 
-    tmpl = ChatPromptTemplate.from_messages([("system", prompt), ("user", "{payload}")])
+    # NOTE: ChatPromptTemplate treats `{...}` as template variables; we pass the full
+    # system prompt as a variable to avoid escaping the many JSON braces in it.
+    tmpl = ChatPromptTemplate.from_messages([("system", "{system_prompt}"), ("user", "{payload}")])
     chain = tmpl | llm | StrOutputParser()
-    raw = chain.invoke({"payload": user_content})
+    raw = chain.invoke({"system_prompt": prompt, "payload": user_content})
     obj = _parse_json_object(str(raw))
     rels = obj.get("relations") if isinstance(obj, dict) else None
     if not isinstance(rels, list):

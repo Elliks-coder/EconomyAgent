@@ -16,7 +16,7 @@
 --------------------------------------------------------------------------------
 
 2026-03-15
-- Add A-share announcements ingestion pipeline (Eastmoney) with static stock list, category filters (璐㈠姟鎶ュ憡/閲嶅ぇ浜嬮」), and max 100 notices/day.
+- Add A-share announcements ingestion pipeline (Eastmoney) with static stock list, category filters (财务报告/重大事项), and max 100 notices/day.
 - Add production Qdrant upsert store with deterministic point IDs + doc_id filter to avoid duplicate embedding costs.
 - Add Postgres table store for PDF table dual-write, plus docling PDF wrapper (OCR off by default) + table serialization + heuristic/LLM fallback table description.
 - Add dfcfw PDF anti-bot bypass (Node-eval cookie challenge) for Eastmoney attachment downloads.
@@ -40,6 +40,10 @@
 - Relation extraction uses Aliyun BaiLian (DashScope OpenAI-compatible) model `qwen3.5-flash` via `REL_EXTRACT_MODEL` (overrideable) and anchors companies from both `top50_tech_a_share.json` + `top50_tech_companies.json`.
 - Add ingestion CLI command: `python -m app.ingest.cli graph-extract-relations-qdrant [--sources ...] [--max-points N]`.
 - Update `backend/.env.example` to include `REL_EXTRACT_MODEL=qwen3.5-flash`.
+--------------------------------------------------------------------------------
+
+2026-03-16
+- Fix graph relation extraction CLI crash: ChatPromptTemplate no longer treats JSON braces in the system prompt as template variables (regression test added).
 --------------------------------------------------------------------------------
 
 # Directory Structure (Current)
@@ -76,4 +80,3 @@ EconomyAgent/
   Process.md
   project_plan.md
 ```
-
