@@ -58,6 +58,52 @@
 - Add tests: BM25 helper, RRF reranker, CLI dispatch updates.
 --------------------------------------------------------------------------------
 
+2026-03-17
+- Add deep-research ranking pipeline after multi-route recall:
+  - RRF global fusion (coarse) -> optional Cross-Encoder rerank (`BAAI/bge-reranker-base`) -> time decay -> final Top5 contexts for the writer prompt.
+- Add `published_at` passthrough for recency-aware reranking:
+  - Qdrant payload `notice_date` -> vector results -> `RetrievedContext.published_at`
+  - Neo4j Event `notice_date` -> graph results -> `RetrievedContext.published_at`
+  - Tavily web results: best-effort passthrough when provider returns a date field
+  - fin_api: set `published_at=today` (avoid unintended decay)
+- Writer prompt now includes `Published At:` when available (helps time-sensitive synthesis).
+- Add deterministic test for Cross-Encoder + time decay reranking (monkeypatch scorer, no model download).
+- Add reranker knobs to `backend/.env.example` and `app/core/config.py` and include `torch` + `transformers` in `backend/requirements.txt`.
+--------------------------------------------------------------------------------
+
+2026-03-17
+- Introduce RAGAS-based automated evaluation (phase 1, no reference answers required):
+  - CLI: `python -m app.eval.cli collect|evaluate|run`
+  - Default metrics: `faithfulness`, `answer_relevancy`
+  - Output: `samples.jsonl`, `per_sample.jsonl`, `summary.json`, `summary.md`
+- Add evaluation modules:
+  - `app/eval/collector.py`: run LangGraph agent and collect `{question, answer, contexts}` samples
+  - `app/eval/ragas_runner.py`: convert samples to HF Dataset and run `ragas.evaluate()` via LangChain wrappers
+  - `app/eval/reporting.py`: summarize metrics and write JSON/Markdown reports
+  - `app/eval/io.py`: JSONL dataset IO helpers
+- Add demo dataset + docs under `backend/evals/` for quick local runs.
+- Fix DashScope evaluation compatibility:
+  - Use ragas LLM wrapper `bypass_n=True` to avoid provider errors when metrics request `n>1` (e.g. `answer_relevancy` strictness).
+  - Silence noisy ragas legacy-metric import deprecation warnings in the CLI output.
+- Test/dev ergonomics:
+  - Set pytest `--basetemp=backend/.pytest_tmp` to avoid Windows temp permission issues.
+- Ignore generated eval reports and pytest temp dir via `.gitignore`.
+--------------------------------------------------------------------------------
+
+2026-03-17
+- Fix RAGAS eval hanging/timeouts on long deep-research outputs: add answer/context truncation controls (`--max-contexts`, `--max-context-chars`, `--max-answer-chars`) and pass through to ragas dataset conversion.
+- Improve DashScope/BaiLian compatibility for evaluation: `get_llm()` now supports `use_responses_api` and `extra_body`; eval forces `use_responses_api=false` + `enable_thinking=false` and lowers retries to 1.
+- Verified `python -m app.eval.cli evaluate ...` and `python -m app.eval.cli run --max-items 1 ...` complete and write numeric `faithfulness`/`answer_relevancy`.
+--------------------------------------------------------------------------------
+
+2026-03-20
+- Rework the research pipeline into a manager-worker architecture: manager reflection is capped at 3 rounds, workers run with tool whitelists, and worker outputs are compacted before returning.
+- Add persistent task memory in Postgres for task/session/message/worker_run/event history so tasks can be recovered after frontend or backend restarts.
+- Replace the in-memory research task store with DB-backed history APIs: task creation, task list, task detail, and SSE event streaming now read from the database.
+- Keep the legacy linear retriever path as a compatibility fallback while the new manager-worker path powers the main workflow.
+- Add backend tests for manager reflection, worker compaction, task history storage, and history API recovery.
+--------------------------------------------------------------------------------
+
 # Directory Structure (Current)
 ```text
 EconomyAgent/
@@ -66,7 +112,13 @@ EconomyAgent/
     app/
       api/
       core/
+      eval/
       graph/
+      research/
+        __init__.py
+        agents.py
+        service.py
+        store.py
       ingest/
         cli.py
         chunking/
@@ -81,9 +133,21 @@ EconomyAgent/
       tools/
         bm25_sparse.py
       utils/
+        cross_encoder.py
+        reranker.py
+    evals/
+      datasets/
+        demo_questions.jsonl
+      README.md
     tests/
       test_bm25_sparse.py
+      test_eval_collector.py
+      test_eval_ragas_io.py
+      test_manager_worker_agents.py
+      test_reranker_cross_encoder_time_decay.py
       test_reranker_rrf.py
+      test_research_api_history.py
+      test_research_memory_store.py
       fixtures/
   docs/
     superpowers/

@@ -36,6 +36,8 @@ def format_tavily_results(results: List[Dict]) -> List[Dict]:
         formatted.append({
             "content": r.get("content", ""),
             "source": r.get("url", ""),
-            "score": r.get("score", 0.0)
+            "score": r.get("score", 0.0),
+            # Best-effort passthrough when the provider returns a date field.
+            "published_at": r.get("published_date") or r.get("published_at") or r.get("date"),
         })
     return formatted

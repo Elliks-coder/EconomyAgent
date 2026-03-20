@@ -1,122 +1,95 @@
+from __future__ import annotations
+
+import asyncio
 import json
 import uuid
-import asyncio
-from fastapi import APIRouter, Request
+
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
-from app.graph.workflow import app_graph
-from app.core.config import settings
+from app.research.service import (
+    get_history_task,
+    get_history_tasks,
+    get_task_event_stream,
+    run_research_task,
+)
 
 router = APIRouter()
 
-# Simple in-memory storage for active/completed tasks (for demo purposes)
-# In production, use Redis or a database.
-tasks_db = {}
 
 class ResearchRequest(BaseModel):
     query: str
     depth: str = "deep"
+    task_id: str | None = None
+
+
+async def _run_research_task_background(task_id: str, query: str) -> None:
+    try:
+        await run_research_task(task_id=task_id, query=query, persist_history=True)
+    except Exception:
+        # The service already persisted the failure state; keep the background task quiet.
+        return
+
 
 @router.post("/research/task")
 async def create_research_task(request: ResearchRequest):
     """
     Submits a new financial research task.
     """
-    task_id = str(uuid.uuid4())
-    
-    # Initialize the state and kick off the background processing
-    tasks_db[task_id] = {
-        "status": "processing",
-        "query": request.query,
-        "events": [], # Store SSE events to be streamed
-        "report": None
-    }
-    
-    # Run the graph asynchronously in the background
-    asyncio.create_task(run_graph_and_record_events(task_id, request.query))
-    
+    task_id = str(request.task_id or uuid.uuid4())
+    asyncio.create_task(_run_research_task_background(task_id, request.query))
     return {"task_id": task_id, "status": "processing"}
 
-async def run_graph_and_record_events(task_id: str, query: str):
+
+@router.get("/research/tasks")
+async def list_research_tasks():
     """
-    Runs the LangGraph workflow and records state changes as events for SSE.
+    Returns persisted research tasks for the history sidebar.
     """
-    initial_state = {
-        "original_query": query,
-        "sub_queries": [],
-        "gathered_contexts": [],
-        "report_draft": None,
-        "current_iteration": 0,
-        "messages": []
-    }
-    
-    config = {"configurable": {"thread_id": task_id}}
-    
-    try:
-        # Langgraph async stream returns events from each node
-        async for event in app_graph.astream(initial_state, config=config):
-            # The event is typically a dict mapping node names to their output state updates
-            if "planner" in event:
-                tasks_db[task_id]["events"].append({
-                    "event": "thought",
-                    "data": json.dumps({"message": "正在拆解分析问题...", "details": [sq.query for sq in event["planner"]["sub_queries"]]})
-                })
-            
-            elif "retriever" in event:
-                count = len(event["retriever"]["gathered_contexts"])
-                tasks_db[task_id]["events"].append({
-                    "event": "tool",
-                    "data": json.dumps({"message": f"多路检索完成，共找到 {count} 条相关上下文片段。"})
-                })
-                
-            elif "writer" in event:
-                report = event["writer"]["report_draft"]
-                tasks_db[task_id]["report"] = report
-                tasks_db[task_id]["events"].append({
-                    "event": "result",
-                    "data": json.dumps({"report": report})
-                })
-                
-        tasks_db[task_id]["status"] = "completed"
-        
-    except Exception as e:
-        tasks_db[task_id]["status"] = "failed"
-        tasks_db[task_id]["events"].append({
-            "event": "error",
-            "data": json.dumps({"error": str(e)})
-        })
+    return get_history_tasks()
+
+
+@router.get("/research/task/{task_id}")
+async def get_research_task(task_id: str):
+    """
+    Returns one persisted task with messages, events, and worker runs.
+    """
+    detail = get_history_task(task_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return detail
+
 
 @router.get("/research/stream/{task_id}")
 async def stream_research_progress(request: Request, task_id: str):
     """
     Streams the progress of a research task using Server-Sent Events (SSE).
     """
+
     async def event_generator():
-        last_index = 0
+        last_seq = 0
         while True:
-            # If client disconnects, stop streaming
             if await request.is_disconnected():
                 break
-                
-            task = tasks_db.get(task_id)
+
+            task = get_history_task(task_id)
             if not task:
                 yield {"event": "error", "data": json.dumps({"error": "Task not found."})}
                 break
-                
-            current_events = task["events"]
-            # Yield any new events that have been added
-            while last_index < len(current_events):
-                evt = current_events[last_index]
-                yield {"event": evt["event"], "data": evt["data"]}
-                last_index += 1
-                
-            if task["status"] in ["completed", "failed"]:
-                # If finished, yield closing event and break
-                yield {"event": "done", "data": json.dumps({"status": task["status"]})}
+
+            current_events = get_task_event_stream(task_id, after_seq=last_seq)
+            if current_events:
+                for evt in current_events:
+                    payload = evt.get("payload") or {}
+                    yield {"event": evt["event_type"], "data": json.dumps(payload, ensure_ascii=False)}
+                    last_seq = int(evt.get("seq") or last_seq)
+                continue
+
+            if task["task"]["status"] in ["completed", "failed"]:
+                yield {"event": "done", "data": json.dumps({"status": task["task"]["status"]})}
                 break
-                
-            # Wait a moment before checking again
+
             await asyncio.sleep(0.5)
 
     return EventSourceResponse(event_generator())

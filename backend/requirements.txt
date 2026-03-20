@@ -25,3 +25,7 @@ docling
 tiktoken
 fastembed
 jieba
+torch
+transformers
+ragas
+datasets

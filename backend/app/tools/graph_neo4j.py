@@ -112,6 +112,7 @@ def _search_demo(query: str, *, max_results: int = 5) -> List[Dict[str, Any]]:
                         "content": content,
                         "source": "neo4j:demo",
                         "score": float(score),
+                        "published_at": None,
                     }
                 )
 
@@ -170,6 +171,7 @@ def _search_real(query: str, *, max_results: int = 5) -> List[Dict[str, Any]]:
                         "content": str(content).strip(),
                         "source": str(source),
                         "score": float(score),
+                        "published_at": str(e_date).strip() or None,
                     }
                 )
 

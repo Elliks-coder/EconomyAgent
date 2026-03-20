@@ -1,48 +1,59 @@
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import PydanticOutputParser
-from pydantic import BaseModel, Field
-from typing import List
+from __future__ import annotations
 
-from app.core.llm import get_llm
+import asyncio
+from typing import Any, Dict, List
+
+from app.research.agents import plan_research_task
+from app.research.store import get_task_memory
 from app.graph.state import AgentState, SubQuery
 
-class PlanOutput(BaseModel):
-    sub_queries: List[SubQuery] = Field(..., description="List of decomposed queries.")
-
-PLANNER_PROMPT = """You are a senior financial analyst and a master of research planning.
-Your task is to take a user's complex financial research query and break it down into smaller, actionable sub-queries.
-
-For each sub-query, recommend the most appropriate tool to use:
-- `web`: For general internet search, recent news, or broad topics.
-- `fin_api`: For real-time stock prices, financial statements, or quantitative company data.
-- `vector`: For historical reports, long-form documents, or specific deep-dive internal knowledge.
-- `graph`: For supply chain relationships, entity mapping, or knowledge graphs.
-
-Original Query: {original_query}
-
-Decompose it into a set of highly specific sub-queries that cover all aspects of the user's request.
-"""
-
-def planner_node(state: AgentState):
+async def planner_node(state: AgentState) -> Dict[str, Any]:
     """
-    Decomposes the original query into actionable sub-queries.
+    Manager node: decomposes the query, reflects up to 3 times, and assigns workers.
     """
-    original_query = state.get("original_query", "")
-    
-    llm = get_llm()
-    parser = PydanticOutputParser(pydantic_object=PlanOutput)
-    
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", PLANNER_PROMPT),
-        ("user", "{format_instructions}")
-    ])
-    
-    # Use LLM to generate the plan
-    chain = prompt | llm | parser
-    
-    response = chain.invoke({
-        "original_query": original_query,
-        "format_instructions": parser.get_format_instructions()
-    })
-    
-    return {"sub_queries": response.sub_queries}
+    original_query = str(state.get("original_query", "") or "").strip()
+    task_id = str(state.get("task_id") or "").strip() or None
+    memory_summary = str(state.get("task_summary") or "").strip()
+
+    if not memory_summary and task_id and state.get("persist_history"):
+        memory = await asyncio.to_thread(get_task_memory, task_id)
+        task = memory.get("task") or {}
+        memory_summary = str(task.get("summary") or "").strip()
+        if not memory_summary:
+            recent_msgs = memory.get("messages") or []
+            memory_summary = "\n".join(
+                f'{m.get("role")}: {str(m.get("content") or "").strip()}'
+                for m in recent_msgs[-6:]
+                if str(m.get("content") or "").strip()
+            )
+
+    plan = await plan_research_task(
+        original_query=original_query,
+        memory_summary=memory_summary,
+        max_reflections=3,
+        max_workers=5,
+    )
+
+    worker_tasks: List[Dict[str, Any]] = list(plan.get("worker_tasks") or [])
+    sub_queries: List[SubQuery] = []
+    for idx, task in enumerate(worker_tasks, start=1):
+        tools = task.get("tools") or []
+        first_tool = str(tools[0]).strip().lower() if tools else "vector"
+        sub_queries.append(
+            SubQuery(
+                query=str(task.get("sub_query") or original_query).strip(),
+                tool_name=first_tool,
+                worker_name=str(task.get("name") or f"worker-{idx}"),
+                allowed_tools=[str(t).strip().lower() for t in tools if str(t).strip()],
+                expected_output=str(task.get("expected_output") or "").strip() or None,
+                priority=int(task.get("priority") or idx),
+            )
+        )
+
+    return {
+        "manager_plan": plan,
+        "sub_queries": sub_queries,
+        "worker_tasks": worker_tasks,
+        "task_summary": memory_summary or None,
+        "current_iteration": int(plan.get("manager_reflection_count") or 0),
+    }

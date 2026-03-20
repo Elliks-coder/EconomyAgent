@@ -262,12 +262,18 @@ def search_vector(query: str, max_results: int = 3) -> List[Dict[str, Any]]:
         payload = h.payload or {}
         title = payload.get("title", "")
         text = payload.get("text", "")
+        published_at = (
+            str(payload.get("notice_date") or payload.get("published_at") or payload.get("publish_date") or "")
+            .strip()
+            or None
+        )
         content = (title + "\n" if title else "") + text
         results.append(
             {
                 "content": content.strip(),
                 "source": f"qdrant:dense:{collection}:{h.id}",
                 "score": float(h.score or 0.0),
+                "published_at": published_at,
             }
         )
 
@@ -275,12 +281,18 @@ def search_vector(query: str, max_results: int = 3) -> List[Dict[str, Any]]:
         payload = h.payload or {}
         title = payload.get("title", "")
         text = payload.get("text", "")
+        published_at = (
+            str(payload.get("notice_date") or payload.get("published_at") or payload.get("publish_date") or "")
+            .strip()
+            or None
+        )
         content = (title + "\n" if title else "") + text
         results.append(
             {
                 "content": content.strip(),
                 "source": f"qdrant:bm25:{collection}:{h.id}",
                 "score": float(h.score or 0.0),
+                "published_at": published_at,
             }
         )
 

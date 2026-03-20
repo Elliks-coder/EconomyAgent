@@ -2,6 +2,7 @@
 **/__pycache__/
 **/*.pyc
 .pytest_cache/
+backend/.pytest_tmp/
 
 # Local env / secrets
 .env
@@ -14,6 +15,7 @@ backend/venv/
 
 # Ingestion local cache / data
 backend/data/
+backend/evals/reports/
 
 # Node / Next.js
 frontend/node_modules/

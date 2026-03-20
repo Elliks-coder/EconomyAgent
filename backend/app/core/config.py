@@ -41,6 +41,24 @@ class Settings(BaseSettings):
     MAX_ITERATIONS: int = 3
     DEEP_RESEARCH_MODE: bool = True
 
+    # --- Retrieval reranking (RRF -> Cross-Encoder -> Time Decay) ---
+    # Final contexts inserted into the writer prompt.
+    FINAL_CONTEXT_TOP_N: int = 5
+    # Number of RRF-fused candidates to feed into the Cross-Encoder.
+    RERANK_CANDIDATES_N: int = 50
+
+    # Cross-Encoder reranker (local HuggingFace model by default).
+    CROSS_ENCODER_ENABLED: bool = False
+    CROSS_ENCODER_MODEL: str = "BAAI/bge-reranker-base"
+    CROSS_ENCODER_BATCH_SIZE: int = 8
+    CROSS_ENCODER_MAX_LENGTH: int = 512
+
+    # Time decay: Final = S * exp(-lambda * age_days)
+    # - Set lambda=0 to disable decay.
+    # - If RERANK_TIME_DECAY_TODAY is set (YYYY-MM-DD), use it as "today" (useful for deterministic tests).
+    RERANK_TIME_DECAY_LAMBDA: float = 0.0
+    RERANK_TIME_DECAY_TODAY: str | None = None
+
     class Config:
         env_file = ".env"
 
