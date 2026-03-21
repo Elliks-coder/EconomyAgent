@@ -104,6 +104,13 @@
 - Add backend tests for manager reflection, worker compaction, task history storage, and history API recovery.
 --------------------------------------------------------------------------------
 
+2026-03-21
+- Design layered memory architecture for the research agent: working memory, task memory, episodic memory, and semantic memory.
+- Keep manager compact internal as JSON Schema while keeping frontend output as Markdown reports.
+- Add Markdown artifact persistence for worker worklogs and final reports so research experience stays readable and traceable.
+- Set semantic memory scope to project-global shared memory with provenance and confidence tracking.
+--------------------------------------------------------------------------------
+
 # Directory Structure (Current)
 ```text
 EconomyAgent/
@@ -153,6 +160,7 @@ EconomyAgent/
     superpowers/
       plans/
       specs/
+        2026-03-21-memory-system-design.md
   docker-compose.yml
   top50_a_share.json
   top50_tech_a_share.json
