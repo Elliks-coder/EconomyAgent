@@ -112,6 +112,7 @@
 - Update memory disclosure policy so the manager can query task / episodic / semantic memory directly on demand.
 - Switch compacting to incremental JSON updates by feeding the previous compact plus the current context window to the small compact model.
 - Preserve the existing frontend display contract and keep Markdown as an additional side artifact in the workspace.
+- Write the implementation plan for the layered memory system and lock the file/module boundaries before coding.
 --------------------------------------------------------------------------------
 
 # Directory Structure (Current)
@@ -162,6 +163,7 @@ EconomyAgent/
   docs/
     superpowers/
       plans/
+        2026-03-21-memory-system-implementation.md
       specs/
         2026-03-21-memory-system-design.md
   docker-compose.yml
