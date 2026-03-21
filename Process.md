@@ -109,6 +109,9 @@
 - Keep manager compact internal as JSON Schema while keeping frontend output as Markdown reports.
 - Add Markdown artifact persistence for worker worklogs and final reports so research experience stays readable and traceable.
 - Set semantic memory scope to project-global shared memory with provenance and confidence tracking.
+- Update memory disclosure policy so the manager can query task / episodic / semantic memory directly on demand.
+- Switch compacting to incremental JSON updates by feeding the previous compact plus the current context window to the small compact model.
+- Preserve the existing frontend display contract and keep Markdown as an additional side artifact in the workspace.
 --------------------------------------------------------------------------------
 
 # Directory Structure (Current)
