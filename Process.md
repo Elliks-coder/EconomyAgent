@@ -115,6 +115,13 @@
 - Write the implementation plan for the layered memory system and lock the file/module boundaries before coding.
 --------------------------------------------------------------------------------
 
+2026-03-21
+- Add Postgres-backed working memory snapshots, task memory states, and Markdown artifact metadata storage.
+- Add `app.research.compact` for incremental compact updates and a dedicated compact-model LLM helper.
+- Add direct manager memory bundle loading so the manager can read task / episodic / semantic memory without routing through workers.
+- Persist worker worklogs and final reports as Markdown artifacts while keeping the existing research API response shape unchanged.
+--------------------------------------------------------------------------------
+
 # Directory Structure (Current)
 ```text
 EconomyAgent/
@@ -127,7 +134,10 @@ EconomyAgent/
       graph/
       research/
         __init__.py
+        artifacts.py
         agents.py
+        compact.py
+        memory.py
         service.py
         store.py
       ingest/
@@ -154,9 +164,11 @@ EconomyAgent/
       test_bm25_sparse.py
       test_eval_collector.py
       test_eval_ragas_io.py
+      test_memory_compact.py
       test_manager_worker_agents.py
       test_reranker_cross_encoder_time_decay.py
       test_reranker_rrf.py
+      test_research_artifacts.py
       test_research_api_history.py
       test_research_memory_store.py
       fixtures/
