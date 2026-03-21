@@ -36,10 +36,14 @@ class Settings(BaseSettings):
     
     # Optional parameters for LLM config
     MODEL_NAME: str = "qwen-max" # Assuming Aliyun DashScope (qwen-max) is used given the key
+    COMPACT_MODEL: str = "qwen3.5-35b-a3b"
     # Relation extraction model (Graph injection)
     REL_EXTRACT_MODEL: str = "qwen3.5-flash"
     MAX_ITERATIONS: int = 3
     DEEP_RESEARCH_MODE: bool = True
+
+    # Artifact storage for Markdown worklogs / reports.
+    RESEARCH_ARTIFACTS_DIR: str = "artifacts/research"
 
     # --- Retrieval reranking (RRF -> Cross-Encoder -> Time Decay) ---
     # Final contexts inserted into the writer prompt.
