@@ -42,6 +42,11 @@ class AgentState(TypedDict):
     task_id: Optional[str]
     original_query: str
     task_summary: Optional[str]
+    working_memory: Dict[str, Any]
+    task_memory: Dict[str, Any]
+    memory_bundle: Dict[str, Any]
+    manager_compact: Dict[str, Any]
+    worker_compact: Dict[str, Any]
     persist_history: bool
     manager_plan: Dict[str, Any]
     sub_queries: List[SubQuery]

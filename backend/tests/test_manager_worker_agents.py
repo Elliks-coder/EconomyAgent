@@ -102,3 +102,69 @@ async def test_worker_returns_compact_result_after_reflection(monkeypatch):
     assert result["compact"]["confidence"] >= 0.8
     assert result["compact"]["open_questions"]
     assert result["raw_evidence"]
+
+
+def test_manager_can_load_memory_bundle_directly(monkeypatch):
+    import importlib
+    import os
+    import uuid
+
+    os.environ["POSTGRES_DSN"] = os.environ.get(
+        "POSTGRES_DSN",
+        "postgresql://economyagent:economyagent@localhost:5434/economyagent",
+    )
+
+    import app.core.config as config
+    import app.research.memory as memory
+    import app.research.store as store
+
+    importlib.reload(config)
+    importlib.reload(store)
+    importlib.reload(memory)
+
+    task_id = f"task_{uuid.uuid4().hex[:8]}"
+    store.upsert_working_memory_snapshot(
+        task_id=task_id,
+        snapshot={
+            "current_goal": "分析比亚迪",
+            "constraints": ["只看A股公告"],
+            "current_plan": {"worker_count": 1},
+            "recent_errors": [],
+            "recent_turns": [{"role": "user", "content": "请分析比亚迪"}],
+            "last_manager_compact": {"task_goal": "分析比亚迪"},
+        },
+    )
+    store.upsert_task_memory_state(
+        task_id=task_id,
+        state={
+            "global_goal": "分析比亚迪",
+            "global_plan": ["先公告后财报"],
+            "current_progress": ["任务初始化"],
+            "known_facts": ["比亚迪是A股公司"],
+            "open_questions": ["海外布局"],
+        },
+    )
+
+    monkeypatch.setattr(
+        memory,
+        "recall_episodic_memory",
+        lambda query, *, limit=3: [{"source": "episodic:1", "content": query, "score": 0.9}],
+    )
+    monkeypatch.setattr(
+        memory,
+        "recall_semantic_memory",
+        lambda query, *, limit=3: [{"source": "semantic:1", "content": query, "score": 0.8}],
+    )
+
+    bundle = memory.load_manager_memory_bundle(
+        task_id=task_id,
+        query="比亚迪2025年战略",
+        include_episodic=True,
+        include_semantic=True,
+    )
+
+    assert bundle["working_memory"]["current_goal"] == "分析比亚迪"
+    assert bundle["task_memory"]["global_goal"] == "分析比亚迪"
+    assert bundle["episodic_memory"][0]["source"] == "episodic:1"
+    assert bundle["semantic_memory"][0]["source"] == "semantic:1"
+    assert "current_goal" in bundle["summary"]

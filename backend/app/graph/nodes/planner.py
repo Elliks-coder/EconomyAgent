@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any, Dict, List
 
 from app.research.agents import plan_research_task
-from app.research.store import get_task_memory
+from app.research.memory import load_manager_memory_bundle
 from app.graph.state import AgentState, SubQuery
 
 async def planner_node(state: AgentState) -> Dict[str, Any]:
@@ -14,22 +15,21 @@ async def planner_node(state: AgentState) -> Dict[str, Any]:
     original_query = str(state.get("original_query", "") or "").strip()
     task_id = str(state.get("task_id") or "").strip() or None
     memory_summary = str(state.get("task_summary") or "").strip()
+    memory_bundle: Dict[str, Any] = {}
 
-    if not memory_summary and task_id and state.get("persist_history"):
-        memory = await asyncio.to_thread(get_task_memory, task_id)
-        task = memory.get("task") or {}
-        memory_summary = str(task.get("summary") or "").strip()
-        if not memory_summary:
-            recent_msgs = memory.get("messages") or []
-            memory_summary = "\n".join(
-                f'{m.get("role")}: {str(m.get("content") or "").strip()}'
-                for m in recent_msgs[-6:]
-                if str(m.get("content") or "").strip()
-            )
+    if task_id and state.get("persist_history"):
+        memory_bundle = await asyncio.to_thread(
+            load_manager_memory_bundle,
+            task_id=task_id,
+            query=original_query,
+            include_episodic=False,
+            include_semantic=False,
+        )
+        memory_summary = str(memory_bundle.get("summary") or memory_summary).strip()
 
     plan = await plan_research_task(
         original_query=original_query,
-        memory_summary=memory_summary,
+        memory_summary=memory_summary if memory_summary else (json.dumps(memory_bundle, ensure_ascii=False) if memory_bundle else ""),
         max_reflections=3,
         max_workers=5,
     )
@@ -55,5 +55,8 @@ async def planner_node(state: AgentState) -> Dict[str, Any]:
         "sub_queries": sub_queries,
         "worker_tasks": worker_tasks,
         "task_summary": memory_summary or None,
+        "working_memory": memory_bundle.get("working_memory") or {},
+        "task_memory": memory_bundle.get("task_memory") or {},
+        "memory_bundle": memory_bundle,
         "current_iteration": int(plan.get("manager_reflection_count") or 0),
     }

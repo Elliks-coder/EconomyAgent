@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
+from app.research import store
+from app.tools.graph_neo4j import search_graph
+from app.tools.vector_qdrant import search_vector
 
 def _as_list(value: Any) -> list[Any]:
     if value is None:
@@ -18,6 +22,20 @@ def _as_dict(value: Any) -> dict[str, Any]:
     if isinstance(value, dict):
         return value
     return {}
+
+
+def recall_episodic_memory(query: str, *, limit: int = 3) -> list[dict[str, Any]]:
+    q = str(query or "").strip()
+    if not q:
+        return []
+    return search_vector(q, max_results=limit)
+
+
+def recall_semantic_memory(query: str, *, limit: int = 3) -> list[dict[str, Any]]:
+    q = str(query or "").strip()
+    if not q:
+        return []
+    return search_graph(q, max_results=limit)
 
 
 @dataclass(slots=True)
@@ -86,3 +104,69 @@ class TaskMemoryState:
             "last_worker_artifacts": [dict(item) for item in self.last_worker_artifacts],
         }
 
+
+def load_manager_memory_bundle(
+    *,
+    task_id: str,
+    query: str,
+    include_episodic: bool = False,
+    include_semantic: bool = False,
+    episodic_limit: int = 3,
+    semantic_limit: int = 3,
+) -> dict[str, Any]:
+    detail = store.get_task_detail(task_id) or {}
+    task_row = detail.get("task") or {}
+
+    snapshot_row = store.get_working_memory_snapshot(task_id)
+    if snapshot_row and isinstance(snapshot_row.get("snapshot"), dict):
+        working_memory = WorkingMemorySnapshot.from_mapping(snapshot_row.get("snapshot")).to_dict()
+    else:
+        recent_turns = []
+        for message in (detail.get("messages") or [])[-5:]:
+            role = str(message.get("role") or "").strip()
+            content = str(message.get("content") or "").strip()
+            if role and content:
+                recent_turns.append({"role": role, "content": content})
+        working_memory = WorkingMemorySnapshot(
+            current_goal=str(task_row.get("root_query") or query or "").strip(),
+            constraints=[],
+            current_plan={"status": str(task_row.get("status") or "pending")},
+            recent_errors=[],
+            recent_turns=recent_turns,
+            last_manager_compact={},
+        ).to_dict()
+
+    state_row = store.get_task_memory_state(task_id)
+    if state_row and isinstance(state_row.get("state"), dict):
+        task_memory = TaskMemoryState.from_mapping(state_row.get("state")).to_dict()
+    else:
+        worker_artifacts = [
+            {
+                "worker_name": item.get("worker_name"),
+                "status": item.get("status"),
+                "compact": item.get("compact"),
+            }
+            for item in (detail.get("worker_runs") or [])
+        ]
+        task_memory = TaskMemoryState(
+            global_goal=str(task_row.get("root_query") or query or "").strip(),
+            global_plan=[],
+            current_progress=[str(task_row.get("status") or "pending")],
+            known_facts=[],
+            open_questions=[],
+            last_report_markdown=str(task_row.get("final_report") or task_row.get("summary") or "").strip(),
+            last_worker_artifacts=worker_artifacts,
+        ).to_dict()
+
+    episodic_memory = recall_episodic_memory(query, limit=episodic_limit) if include_episodic else []
+    semantic_memory = recall_semantic_memory(query, limit=semantic_limit) if include_semantic else []
+    bundle = {
+        "task_id": str(task_id),
+        "query": str(query or "").strip(),
+        "working_memory": working_memory,
+        "task_memory": task_memory,
+        "episodic_memory": episodic_memory,
+        "semantic_memory": semantic_memory,
+    }
+    bundle["summary"] = json.dumps(bundle, ensure_ascii=False, indent=2, default=str)
+    return bundle

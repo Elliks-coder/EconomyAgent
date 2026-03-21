@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
 from app.core.llm import get_llm
+from app.research.compact import incremental_compact
 from app.graph.state import RetrievedContext, SubQuery
 from app.tools.fin_api import format_fin_results, get_combined_fin_info
 from app.tools.graph_neo4j import search_graph
@@ -294,17 +295,20 @@ async def run_worker_task(
     reflection_raw = worker_llm.invoke(reflection_prompt)
     reflection = reflection_raw if isinstance(reflection_raw, dict) else _jsonish_loads(_to_text(reflection_raw))
 
-    compact_prompt = _worker_prompt(
-        task_id=task_id,
-        worker_name=worker_name,
-        sub_query=sub_query,
-        allowed_tools=tools,
-        memory_summary=memory_summary,
-        evidence=evidence_payload,
-        reflection=reflection,
+    compact = incremental_compact(
+        previous_compact={},
+        current_context_window={
+            "task_id": task_id,
+            "worker_name": worker_name,
+            "sub_query": sub_query,
+            "allowed_tools": tools,
+            "memory_summary": memory_summary,
+            "evidence": evidence_payload,
+            "reflection": reflection,
+        },
+        llm=worker_llm,
+        compact_kind="worker",
     )
-    compact_raw = worker_llm.invoke(compact_prompt)
-    compact = compact_raw if isinstance(compact_raw, dict) else _jsonish_loads(_to_text(compact_raw))
 
     compact.setdefault("summary", "")
     compact.setdefault("confidence", 0.0)
@@ -394,4 +398,3 @@ async def synthesize_task_report(
     if known_source_ids and "[Source ID:" not in report:
         report = _repair_citations(synthesis_llm, report, known_source_ids)
     return report
-

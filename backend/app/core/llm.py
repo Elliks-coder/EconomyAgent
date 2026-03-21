@@ -33,3 +33,18 @@ def get_llm(
         extra_body=dict(extra_body) if extra_body else None,
         default_headers=dict(default_headers) if default_headers else None,
     )
+
+
+def get_compact_llm(
+    temperature: float = 0.0,
+    max_retries: int = 1,
+    timeout: float | None = None,
+) -> ChatOpenAI:
+    return get_llm(
+        temperature=temperature,
+        max_retries=max_retries,
+        timeout=timeout,
+        model=settings.COMPACT_MODEL,
+        use_responses_api=False,
+        extra_body={"enable_thinking": False},
+    )
