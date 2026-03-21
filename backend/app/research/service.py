@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any, Dict, Iterable
 
 from app.graph.workflow import app_graph
+from app.research.artifacts import write_markdown_artifact
 from app.research.store import (
     append_event,
     append_message,
@@ -14,6 +16,8 @@ from app.research.store import (
     get_task_memory,
     list_events,
     list_tasks,
+    upsert_task_memory_state,
+    upsert_working_memory_snapshot,
     upsert_task,
 )
 
@@ -26,6 +30,37 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_jsonable(v) for v in value]
     return value
+
+
+def _build_worker_worklog_markdown(worker_result: Dict[str, Any]) -> str:
+    compact = worker_result.get("compact") or {}
+    reflection = worker_result.get("reflection") or {}
+    evidence = worker_result.get("raw_evidence") or []
+    lines = [
+        f"# Worker Worklog: {worker_result.get('worker_name') or 'worker'}",
+        "",
+        f"- Sub-question: {worker_result.get('sub_query') or ''}",
+        f"- Status: {worker_result.get('status') or 'completed'}",
+        f"- Allowed tools: {', '.join(worker_result.get('allowed_tools') or [])}",
+        "",
+        "## Reflection",
+        json.dumps(reflection, ensure_ascii=False, indent=2, default=str),
+        "",
+        "## Evidence",
+    ]
+    for item in evidence:
+        lines.append(
+            f"- {item.get('source') or 'source'} | score={item.get('score') or 0} | "
+            f"{str(item.get('content') or '').strip()}"
+        )
+    lines.extend(
+        [
+            "",
+            "## Compact",
+            json.dumps(compact, ensure_ascii=False, indent=2, default=str),
+        ]
+    )
+    return "\n".join(lines).strip() + "\n"
 
 
 async def run_research_task(
@@ -57,6 +92,31 @@ async def run_research_task(
         session_id=session_id,
         role="user",
         content=query,
+    )
+    upsert_working_memory_snapshot(
+        task_id=task_id,
+        session_id=session_id,
+        snapshot={
+            "current_goal": query,
+            "constraints": [],
+            "current_plan": {},
+            "recent_errors": [],
+            "recent_turns": [{"role": "user", "content": query}],
+            "last_manager_compact": {},
+        },
+    )
+    upsert_task_memory_state(
+        task_id=task_id,
+        session_id=session_id,
+        state={
+            "global_goal": query,
+            "global_plan": [],
+            "current_progress": ["task_started"],
+            "known_facts": [],
+            "open_questions": [],
+            "last_report_markdown": "",
+            "last_worker_artifacts": [],
+        },
     )
 
     initial_state = {
@@ -93,7 +153,7 @@ async def run_research_task(
                 payload = _jsonable(event["retriever"])
                 worker_results = payload.get("worker_results") or []
                 for worker_result in worker_results:
-                    append_worker_run(
+                    worker_run_id = append_worker_run(
                         task_id=task_id,
                         session_id=session_id,
                         worker_name=str(worker_result.get("worker_name") or "worker"),
@@ -103,6 +163,16 @@ async def run_research_task(
                         compact=_jsonable(worker_result.get("compact") or {}),
                         status=str(worker_result.get("status") or "completed"),
                         confidence=float((worker_result.get("compact") or {}).get("confidence") or 0.0),
+                    )
+                    write_markdown_artifact(
+                        task_id=task_id,
+                        session_id=session_id,
+                        worker_run_id=worker_run_id,
+                        artifact_type="worker_worklog_md",
+                        title=str(worker_result.get("worker_name") or "worker"),
+                        markdown_content=_build_worker_worklog_markdown(worker_result),
+                        json_content=_jsonable(worker_result),
+                        evidence_refs=list((worker_result.get("compact") or {}).get("evidence_ids") or []),
                     )
                 append_event(
                     task_id=task_id,
@@ -119,6 +189,24 @@ async def run_research_task(
                     event_type="final_report",
                     payload=payload,
                 )
+                if report:
+                    retriever_payload = final_state.get("retriever") or {}
+                    worker_results = retriever_payload.get("worker_results") or []
+                    write_markdown_artifact(
+                        task_id=task_id,
+                        session_id=session_id,
+                        artifact_type="final_report_md",
+                        title=str(task.get("title") or query[:80]).strip() or query[:80],
+                        markdown_content=report,
+                        json_content=payload,
+                        evidence_refs=list(
+                            {
+                                str(src)
+                                for worker_result in worker_results
+                                for src in ((worker_result.get("compact") or {}).get("evidence_ids") or [])
+                            }
+                        ),
+                    )
                 append_message(
                     task_id=task_id,
                     session_id=session_id,
@@ -134,6 +222,42 @@ async def run_research_task(
                     final_report=report or None,
                     last_session_id=session_id,
                 )
+                upsert_working_memory_snapshot(
+                    task_id=task_id,
+                    session_id=session_id,
+                    snapshot={
+                        "current_goal": query,
+                        "constraints": [],
+                        "current_plan": _jsonable(payload.get("manager_plan") or {}),
+                        "recent_errors": [],
+                        "recent_turns": [
+                            {"role": "user", "content": query},
+                            {"role": "assistant", "content": report},
+                        ],
+                        "last_manager_compact": _jsonable(payload.get("manager_plan") or {}),
+                    },
+                )
+                upsert_task_memory_state(
+                    task_id=task_id,
+                    session_id=session_id,
+                    state={
+                        "global_goal": query,
+                        "global_plan": _jsonable((payload.get("manager_plan") or {}).get("worker_tasks") or []),
+                        "current_progress": ["final_report_written"],
+                        "known_facts": [],
+                        "open_questions": [],
+                        "last_report_markdown": report or "",
+                        "last_worker_artifacts": [
+                            {
+                                "worker_name": str(worker_result.get("worker_name") or "worker"),
+                                "status": str(worker_result.get("status") or "completed"),
+                            }
+                            for worker_result in worker_results
+                        ],
+                    },
+                )
+                final_state["report_draft"] = payload.get("report_draft")
+                final_state["final_report"] = report
                 finish_session(session_id, status="completed", summary_snapshot=report[:1200] if report else None)
         return final_state
     except Exception as exc:
@@ -164,4 +288,3 @@ def get_history_task(task_id: str):
 
 def get_task_event_stream(task_id: str, *, after_seq: int = 0):
     return list_events(task_id, after_seq=after_seq)
-
