@@ -1,0 +1,35 @@
+# Python
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+backend/.pytest_tmp/
+
+# Local env / secrets
+.env
+backend/.env
+backend/.env.*
+!backend/.env.example
+
+# Virtualenv
+backend/venv/
+
+# Ingestion local cache / data
+backend/data/
+backend/evals/reports/
+backend/artifacts/
+backend/.codex_*
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/test-results/
+frontend/playwright-report/
+frontend/.tmp_*
+
+# Git worktrees (local developer workspace)
+.worktrees/
+
+# Local handoff / restart notes
+restart.md
+

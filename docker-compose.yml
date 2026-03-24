@@ -1,0 +1,45 @@
+name: economyagent
+
+services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    restart: unless-stopped
+    ports:
+      # NOTE: 6333 is commonly used by other stacks; we map to 6335 to avoid conflicts.
+      - "6335:6333" # REST
+      - "6336:6334" # gRPC
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-economyagent}
+      POSTGRES_USER: ${POSTGRES_USER:-economyagent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-economyagent}
+    ports:
+      # NOTE: 5432 is commonly used; we map to 5434 to avoid conflicts.
+      - "5434:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  neo4j:
+    image: neo4j:5
+    restart: unless-stopped
+    ports:
+      # NOTE: 7474/7687 are commonly used by other stacks; we map to 7476/7689 to avoid conflicts.
+      - "7476:7474" # HTTP (Neo4j Browser)
+      - "7689:7687" # Bolt
+    environment:
+      # Change via env var NEO4J_PASSWORD, must be >= 8 chars.
+      NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD:-economyagent}"
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+
+volumes:
+  qdrant_data:
+  postgres_data:
+  neo4j_data:
+  neo4j_logs:
