@@ -9,7 +9,7 @@ async def test_workflow():
         # 1. Submit task
         response = await client.post(
             API_URL,
-            json={"query": "分析比亚迪2025第三季度财报及新能源汽车布局", "depth": "deep"}
+            json={"query": "我想要分析一下美国和伊朗当前战争局势对黄金走向的影响", "depth": "deep"}
         )
         data = response.json()
         task_id = data.get("task_id")

@@ -63,6 +63,17 @@ async def test_run_research_task_writes_markdown_artifacts_and_keeps_report_shap
     importlib.reload(service)
 
     task_id = f"task_{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(
+        service.research_memory,
+        "persist_task_memory_artifacts",
+        lambda **kwargs: {
+            "episodic_saved": 0,
+            "semantic_saved": 0,
+            "episodic_ids": [],
+            "semantic_keys": [],
+            "semantic_facts": [],
+        },
+    )
 
     class FakeGraph:
         async def astream(self, initial_state, config=None):

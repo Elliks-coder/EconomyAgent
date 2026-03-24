@@ -12,8 +12,12 @@ from app.research.store import upsert_artifact_metadata, upsert_task
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
 
+def _sanitize_text(value: str) -> str:
+    return str(value or "").replace("\x00", "")
+
+
 def _slugify(value: str) -> str:
-    slug = _SLUG_RE.sub("-", str(value or "").strip()).strip("-")
+    slug = _SLUG_RE.sub("-", _sanitize_text(value).strip()).strip("-")
     return slug[:80] or "artifact"
 
 
@@ -52,7 +56,8 @@ def write_markdown_artifact(
         artifact_id=artifact_id,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(str(markdown_content or ""), encoding="utf-8")
+    sanitized_markdown = _sanitize_text(markdown_content)
+    path.write_text(sanitized_markdown, encoding="utf-8")
 
     return upsert_artifact_metadata(
         artifact_id=artifact_id,
@@ -60,10 +65,40 @@ def write_markdown_artifact(
         session_id=session_id,
         worker_run_id=worker_run_id,
         artifact_type=artifact_type,
-        title=title,
+        title=_sanitize_text(title),
         artifact_path=str(path),
-        markdown_content=str(markdown_content or ""),
+        markdown_content=sanitized_markdown,
         json_content=dict(json_content or {}),
         evidence_refs=list(evidence_refs or []),
     )
 
+
+def register_file_artifact(
+    *,
+    task_id: str,
+    artifact_path: str,
+    artifact_type: str,
+    title: str | None = None,
+    session_id: str | None = None,
+    worker_run_id: str | None = None,
+    json_content: Mapping[str, Any] | None = None,
+    evidence_refs: list[str] | None = None,
+) -> dict[str, Any]:
+    upsert_task(task_id=task_id)
+
+    artifact_id = str(uuid.uuid4())
+    path = Path(_sanitize_text(artifact_path))
+    resolved_title = _sanitize_text(title or path.name or artifact_type or "artifact").strip() or "artifact"
+
+    return upsert_artifact_metadata(
+        artifact_id=artifact_id,
+        task_id=task_id,
+        session_id=session_id,
+        worker_run_id=worker_run_id,
+        artifact_type=_sanitize_text(artifact_type),
+        title=resolved_title,
+        artifact_path=str(path.resolve()),
+        markdown_content="",
+        json_content=dict(json_content or {}),
+        evidence_refs=list(evidence_refs or []),
+    )

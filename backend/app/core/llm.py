@@ -21,12 +21,13 @@ def get_llm(
     extra_body: Mapping[str, Any] | None = None,
     default_headers: Mapping[str, str] | None = None,
 ) -> ChatOpenAI:
+    effective_timeout = timeout if timeout is not None else float(settings.LLM_TIMEOUT_SECONDS or 90)
     return ChatOpenAI(
         api_key=settings.ALIYUN_API_KEY,
         base_url=settings.DASHSCOPE_BASE_URL,
         model=(model or settings.MODEL_NAME),
         temperature=temperature,
-        timeout=timeout,
+        timeout=effective_timeout,
         max_retries=max_retries,
         max_completion_tokens=max_completion_tokens,
         use_responses_api=bool(use_responses_api),

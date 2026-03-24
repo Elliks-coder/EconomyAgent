@@ -23,6 +23,14 @@ COMPACT_SCHEMA_KEYS = [
     "evidence_refs",
 ]
 
+WORKER_COMPACT_SCHEMA_KEYS = [
+    "summary",
+    "confidence",
+    "open_questions",
+    "evidence_ids",
+    "key_findings",
+]
+
 
 def _to_text(response: Any) -> str:
     if response is None:
@@ -63,6 +71,25 @@ def _as_list(value: Any) -> list[Any]:
     if isinstance(value, tuple):
         return list(value)
     return [value]
+
+
+def _string_list(value: Any) -> list[str]:
+    if isinstance(value, (str, bytes)):
+        value = [value]
+    out: list[str] = []
+    for item in _as_list(value):
+        text = str(item or "").strip()
+        if text:
+            out.append(text)
+    return out
+
+
+def _confidence(value: Any) -> float:
+    try:
+        numeric = float(value)
+    except Exception:
+        return 0.0
+    return max(0.0, min(1.0, numeric))
 
 
 def _merge_lists(previous: list[Any], update: list[Any]) -> list[Any]:
@@ -149,3 +176,80 @@ def incremental_compact(
     raw = compact_llm.invoke(prompt)
     update = raw if isinstance(raw, dict) else _jsonish_loads(_to_text(raw))
     return merge_compact_update(previous_compact, update)
+
+
+def build_worker_compact_prompt(
+    *,
+    worker_name: str,
+    sub_query: str,
+    done_condition: str,
+    constraints: list[str],
+    allowed_tools: list[str],
+    raw_evidence: list[dict[str, Any]],
+    reflection: Mapping[str, Any] | None,
+) -> str:
+    return f"""
+You are the worker compacting model for a financial deep-research system.
+Your only job is to compress the worker result into a high-signal JSON object for the manager.
+Do NOT write a full report. Do NOT invent facts. Do NOT add source ids that are not present in the evidence list.
+
+Worker contract:
+- worker_name: {worker_name}
+- sub_query: {sub_query}
+- done_condition: {done_condition or "None"}
+- constraints: {json.dumps(constraints, ensure_ascii=False)}
+- allowed_tools: {json.dumps(allowed_tools, ensure_ascii=False)}
+
+Raw evidence:
+{json.dumps(raw_evidence, ensure_ascii=False, indent=2)}
+
+Final reflection:
+{json.dumps(dict(reflection or {}), ensure_ascii=False, indent=2)}
+
+Quality bar:
+1. `summary` must answer the sub-query directly and mention any unresolved gaps.
+2. `confidence` should reflect evidence sufficiency and reliability, between 0 and 1.
+3. `open_questions` should only include material unanswered questions.
+4. `evidence_ids` must be a subset of the provided evidence `source` values.
+5. `key_findings` must contain concise, evidence-grounded findings only.
+6. Prefer dense, analyst-style wording over generic agent wording.
+7. If the reflection says the task is incomplete or failed, the summary must say what is still missing.
+8. If multiple evidence items say the same thing, merge them into one sharper finding instead of repeating them.
+
+Return STRICT JSON with exactly these keys:
+{json.dumps(WORKER_COMPACT_SCHEMA_KEYS, ensure_ascii=False)}
+"""
+
+
+def extract_worker_compact(
+    *,
+    worker_name: str,
+    sub_query: str,
+    done_condition: str,
+    constraints: list[str],
+    allowed_tools: list[str],
+    raw_evidence: list[dict[str, Any]],
+    reflection: Mapping[str, Any] | None,
+    llm: Any | None = None,
+) -> dict[str, Any]:
+    compact_llm = llm or get_compact_llm()
+    prompt = build_worker_compact_prompt(
+        worker_name=worker_name,
+        sub_query=sub_query,
+        done_condition=done_condition,
+        constraints=constraints,
+        allowed_tools=allowed_tools,
+        raw_evidence=raw_evidence,
+        reflection=reflection,
+    )
+    raw = compact_llm.invoke(prompt)
+    parsed = raw if isinstance(raw, dict) else _jsonish_loads(_to_text(raw))
+    known_sources = {str(item.get("source") or "").strip() for item in raw_evidence if str(item.get("source") or "").strip()}
+    evidence_ids = [source for source in _string_list(parsed.get("evidence_ids")) if source in known_sources]
+    return {
+        "summary": str(parsed.get("summary") or "").strip(),
+        "confidence": _confidence(parsed.get("confidence")),
+        "open_questions": _string_list(parsed.get("open_questions")),
+        "evidence_ids": evidence_ids,
+        "key_findings": _string_list(parsed.get("key_findings")),
+    }

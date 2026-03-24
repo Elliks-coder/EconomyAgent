@@ -104,6 +104,7 @@ def upsert_text_chunks(
     chunks: List[str],
     chunk_metadatas: List[Dict[str, Any]],
     payload_common: Dict[str, Any],
+    collection_name: str | None = None,
 ) -> List[str]:
     """
     Upsert a list of text chunks into Qdrant using deterministic point IDs.
@@ -122,7 +123,7 @@ def upsert_text_chunks(
     vector_size = len(vectors[0]) if vectors else 0
 
     client = _client()
-    collection = settings.QDRANT_COLLECTION
+    collection = collection_name or settings.QDRANT_COLLECTION
     mode = _ensure_collection(client, collection, vector_size)
 
     bm25_vectors = bm25_embed_texts(chunks) if mode == "hybrid" else []
@@ -173,6 +174,87 @@ def upsert_text_chunks(
 
     client.upsert(collection_name=collection, points=points)
     return ids
+
+
+def _format_point_results(points: list[Any], *, collection: str, route: str) -> List[Dict[str, Any]]:
+    results: List[Dict[str, Any]] = []
+    for hit in points:
+        payload = hit.payload or {}
+        title = payload.get("title", "")
+        text = payload.get("text", "")
+        published_at = (
+            str(payload.get("notice_date") or payload.get("published_at") or payload.get("publish_date") or "")
+            .strip()
+            or None
+        )
+        content = (title + "\n" if title else "") + text
+        results.append(
+            {
+                "content": content.strip(),
+                "source": f"qdrant:{route}:{collection}:{hit.id}",
+                "score": float(hit.score or 0.0),
+                "published_at": published_at,
+            }
+        )
+    return results
+
+
+def search_text_chunks(
+    query: str,
+    max_results: int = 3,
+    *,
+    collection_name: str | None = None,
+    query_filter: Filter | None = None,
+    seed_demo: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Generic Qdrant text search helper that can target an arbitrary collection.
+
+    Used by episodic memory so it can live in a dedicated Qdrant collection
+    without reusing the main announcement/news collection.
+    """
+    client = _client()
+    collection = collection_name or settings.QDRANT_COLLECTION
+
+    query_vec = embed_query(query)
+    vector_size = len(query_vec)
+
+    mode = _ensure_collection(client, collection, vector_size)
+    if seed_demo and collection == settings.QDRANT_COLLECTION:
+        _maybe_seed_demo(client, collection, vector_size, mode=mode)
+
+    def _query_dense(f: Filter | None):
+        resp = client.query_points(
+            collection_name=collection,
+            query=query_vec,
+            using="dense" if mode in {"named", "hybrid"} else None,
+            query_filter=f,
+            limit=max_results,
+            with_payload=True,
+        )
+        return resp.points or []
+
+    def _query_bm25(f: Filter | None):
+        if mode != "hybrid":
+            return []
+        bm25_query = bm25_embed_texts([query])[0]
+        resp = client.query_points(
+            collection_name=collection,
+            query=bm25_query,
+            using="bm25",
+            query_filter=f,
+            limit=max_results,
+            with_payload=True,
+        )
+        return resp.points or []
+
+    dense_hits = _query_dense(query_filter)
+    bm25_hits = _query_bm25(query_filter)
+
+    results: List[Dict[str, Any]] = []
+    results.extend(_format_point_results(dense_hits, collection=collection, route="dense"))
+    results.extend(_format_point_results(bm25_hits, collection=collection, route="bm25"))
+    return results
 
 
 def count_doc_points(doc_id: str) -> int:

@@ -1,47 +1,113 @@
-# EconomyAgent (FinDeepResearch)
+# EconomyAgent
 
-Enterprise-style financial deep research agent:
-- FastAPI backend + LangGraph (planner -> multi-route retriever -> grounded writer)
-- Multi-route retrieval: Tavily (web) + yfinance/AlphaVantage (fin API) + Qdrant (vector) + Neo4j (graph)
-- Ingestion pipeline (Phase 1): A-share announcements (Eastmoney) -> chunk -> embed (DashScope `text-embedding-v3`) -> Qdrant, and PDF tables dual-write to Postgres
+Financial-domain multi-agent deep research system built with FastAPI, LangGraph, Next.js, Qdrant, Neo4j, and Postgres.
 
-## Quickstart
+## What It Does
 
-### 1) Start local databases (Docker)
+EconomyAgent takes an investment or company-research query, decomposes it into specialist sub-tasks, gathers evidence from multiple retrieval routes, and produces a grounded report with intermediate reasoning traces and persisted research artifacts.
+
+Current capabilities include:
+- Manager-worker research orchestration with structured task contracts
+- Multi-route retrieval across web search, crawler, vector memory, graph memory, and finance APIs
+- Worker reflection, retry, and compact result handoff back to the manager
+- Report generation with citations and attachment support
+- LangSmith tracing and dataset hooks
+- Optional Python sandbox execution for modeling and chart generation
+
+## Architecture
+
+High-level flow:
+
+`Frontend (Next.js)` -> `FastAPI API` -> `LangGraph workflow` -> `manager / worker agents` -> `writer` -> `SSE streaming` -> `report + artifacts + memory`
+
+Main components:
+- `frontend/`: user interface and streaming report experience
+- `backend/app/api/`: HTTP and SSE endpoints
+- `backend/app/graph/`: LangGraph workflow and node orchestration
+- `backend/app/research/`: manager, worker, writer, artifacts, memory, persistence
+- `backend/app/tools/`: retrieval and execution tools
+- `backend/app/ingest/`: ingestion pipelines for disclosures and documents
+
+## Tech Stack
+
+- Backend: FastAPI, LangGraph, LangChain, Pydantic
+- Frontend: Next.js, React
+- Storage: Postgres, Qdrant, Neo4j
+- LLM / Embeddings: DashScope-compatible models
+- Observability: LangSmith
+- Execution: Docker-based Python sandbox
+
+## Quick Start
+
+### 1. Clone and install
+
+```bash
+git clone https://github.com/Elliks-coder/EconomyAgent.git
+cd EconomyAgent
+```
+
+### 2. Start local infrastructure
+
 ```bash
 docker compose up -d
 ```
 
-### 2) Backend
+This starts:
+- Qdrant on `6335`
+- Postgres on `5434`
+- Neo4j on `7476` / `7689`
+
+### 3. Configure backend secrets locally
+
 ```bash
 cd backend
-venv\\Scripts\\activate
-python -m uvicorn main:app --reload --port 8000
+copy .env.example .env
 ```
 
-### 3) Frontend
+Fill in your own API keys in `backend/.env`.
+
+Important:
+- `backend/.env` is ignored by git
+- Do not commit real API keys or tokens
+- If you change model settings, restart the backend process
+
+### 4. Start the backend
+
+```bash
+cd backend
+.\venv\Scripts\python -m uvicorn main:app --port 8000
+```
+
+### 5. Start the frontend
+
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
 
-## Ingestion (A-share Announcements)
+Open `http://127.0.0.1:3001`.
 
-Default stock list: `./top50_a_share.json` (edit freely).
+## Environment Notes
 
-```bash
-cd backend
-venv\\Scripts\\activate
+The project uses multiple model settings, not just one:
+- `MODEL_NAME`
+- `COMPACT_MODEL`
+- `REL_EXTRACT_MODEL`
 
-# Example: ingest one day (财务报告 + 重大事项), max 100 notices/day
-python -m app.ingest.cli announcements --date 2026-03-14
+The safe template lives in [`backend/.env.example`](backend/.env.example).
 
-# Skip PDFs (only ingest notice_content)
-python -m app.ingest.cli announcements --date 2026-03-14 --skip-pdf
-```
+## Repository Safety
 
-Notes:
-- Eastmoney PDF attachments use an anti-bot cookie challenge; the downloader includes a Node-based bypass.
-- Docling PDF parsing defaults to OCR off (`do_ocr=False`) for speed/stability; enable OCR later if needed for scanned PDFs.
+Before pushing to GitHub:
+- Keep real secrets only in local `.env` files
+- Make sure `backend/artifacts/`, local logs, and temporary test output stay untracked
+- Review `git status` before every push
 
+This repository is configured to ignore common local-only files, including backend env files, runtime artifacts, and frontend test reports.
+
+## Resume-Friendly Summary
+
+If you want to describe this project in a resume or portfolio, a concise version is:
+
+> Built a financial-domain multi-agent deep research system using FastAPI, LangGraph, Next.js, Qdrant, Neo4j, and Postgres; implemented manager-worker orchestration, multi-route retrieval, structured memory, streaming reports, and observability with LangSmith.

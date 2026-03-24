@@ -59,8 +59,12 @@ def test_research_task_creation_accepts_existing_task_id(monkeypatch):
         coro.close()
         return coro
 
+    def fake_upsert_task(**kwargs):
+        captured["upsert_task"] = kwargs
+
     monkeypatch.setattr(routes, "run_research_task", fake_run_research_task)
     monkeypatch.setattr(routes.asyncio, "create_task", fake_create_task)
+    monkeypatch.setattr(routes, "upsert_task", fake_upsert_task, raising=False)
 
     client = TestClient(main_app.app)
     resp = client.post(
@@ -73,3 +77,6 @@ def test_research_task_creation_accepts_existing_task_id(monkeypatch):
     assert captured["scheduled"] is True
     assert captured["task_id"] == "task_manual_001"
     assert captured["query"] == "比亚迪"
+    assert captured["upsert_task"]["task_id"] == "task_manual_001"
+    assert captured["upsert_task"]["status"] == "pending"
+    assert captured["upsert_task"]["root_query"] == "比亚迪"

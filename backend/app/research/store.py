@@ -18,6 +18,22 @@ def _connect() -> psycopg.Connection:
     return psycopg.connect(settings.POSTGRES_DSN, row_factory=dict_row)
 
 
+def _sanitize_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    return str(value).replace("\x00", "")
+
+
+def _sanitize_json_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {_sanitize_text(key) or "": _sanitize_json_value(inner) for key, inner in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(item) for item in value]
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    return value
+
+
 def ensure_schema() -> None:
     global _SCHEMA_READY
     if _SCHEMA_READY:
@@ -165,13 +181,13 @@ def upsert_task(
     """
     params = {
         "task_id": str(task_id),
-        "title": title,
-        "root_query": root_query,
-        "status": status or "pending",
-        "summary": summary,
-        "final_report": final_report,
+        "title": _sanitize_text(title),
+        "root_query": _sanitize_text(root_query),
+        "status": _sanitize_text(status or "pending"),
+        "summary": _sanitize_text(summary),
+        "final_report": _sanitize_text(final_report),
         "last_session_id": uuid.UUID(str(last_session_id)) if last_session_id else None,
-        "metadata": Json(metadata or {}),
+        "metadata": Json(_sanitize_json_value(metadata or {})),
     }
     with _connect() as conn:
         conn.execute(sql, params)
@@ -206,11 +222,11 @@ def create_session(
     params = {
         "session_id": uuid.UUID(session_id),
         "task_id": str(task_id),
-        "title": title,
-        "root_query": root_query,
-        "summary_snapshot": summary_snapshot,
-        "status": status,
-        "metadata": Json(metadata or {}),
+        "title": _sanitize_text(title),
+        "root_query": _sanitize_text(root_query),
+        "summary_snapshot": _sanitize_text(summary_snapshot),
+        "status": _sanitize_text(status),
+        "metadata": Json(_sanitize_json_value(metadata or {})),
     }
     with _connect() as conn:
         conn.execute(sql, params)
@@ -265,9 +281,9 @@ def append_message(
         "task_id": str(task_id),
         "session_id": uuid.UUID(session_id) if session_id else None,
         "turn_index": int(turn_index),
-        "role": str(role),
-        "content": str(content),
-        "metadata": Json(metadata or {}),
+        "role": _sanitize_text(role),
+        "content": _sanitize_text(content) or "",
+        "metadata": Json(_sanitize_json_value(metadata or {})),
     }
     with _connect() as conn:
         conn.execute(sql, params)
@@ -302,8 +318,8 @@ def append_event(
         "event_id": uuid.UUID(event_id),
         "task_id": str(task_id),
         "session_id": uuid.UUID(session_id) if session_id else None,
-        "event_type": str(event_type),
-        "payload": Json(payload or {}),
+        "event_type": _sanitize_text(event_type) or "event",
+        "payload": Json(_sanitize_json_value(payload or {})),
     }
     with _connect() as conn:
         conn.execute(sql, params)
@@ -345,12 +361,12 @@ def append_worker_run(
         "worker_run_id": uuid.UUID(worker_run_id),
         "task_id": str(task_id),
         "session_id": uuid.UUID(session_id) if session_id else None,
-        "worker_name": str(worker_name),
-        "sub_query": str(sub_query),
-        "tools": Json(tools or []),
-        "reflection": Json(reflection or {}),
-        "compact": Json(compact or {}),
-        "status": str(status),
+        "worker_name": _sanitize_text(worker_name) or "worker",
+        "sub_query": _sanitize_text(sub_query) or "",
+        "tools": Json(_sanitize_json_value(tools or [])),
+        "reflection": Json(_sanitize_json_value(reflection or {})),
+        "compact": Json(_sanitize_json_value(compact or {})),
+        "status": _sanitize_text(status) or "completed",
         "confidence": confidence,
     }
     with _connect() as conn:
@@ -397,8 +413,8 @@ def upsert_working_memory_snapshot(
     params = {
         "task_id": str(task_id),
         "session_id": uuid.UUID(str(session_id)) if session_id else None,
-        "snapshot": Json(snapshot or {}),
-        "metadata": Json(metadata or {}),
+        "snapshot": Json(_sanitize_json_value(snapshot or {})),
+        "metadata": Json(_sanitize_json_value(metadata or {})),
     }
     with _connect() as conn:
         row = conn.execute(sql, params).fetchone()
@@ -449,8 +465,8 @@ def upsert_task_memory_state(
     params = {
         "task_id": str(task_id),
         "session_id": uuid.UUID(str(session_id)) if session_id else None,
-        "state": Json(state or {}),
-        "metadata": Json(metadata or {}),
+        "state": Json(_sanitize_json_value(state or {})),
+        "metadata": Json(_sanitize_json_value(metadata or {})),
     }
     with _connect() as conn:
         row = conn.execute(sql, params).fetchone()
@@ -526,12 +542,12 @@ def upsert_artifact_metadata(
         "task_id": str(task_id),
         "session_id": uuid.UUID(str(session_id)) if session_id else None,
         "worker_run_id": uuid.UUID(str(worker_run_id)) if worker_run_id else None,
-        "artifact_type": str(artifact_type),
-        "title": str(title),
-        "artifact_path": str(artifact_path),
-        "markdown_content": str(markdown_content or ""),
-        "json_content": Json(json_content or {}),
-        "evidence_refs": Json(evidence_refs or []),
+        "artifact_type": _sanitize_text(artifact_type) or "artifact",
+        "title": _sanitize_text(title) or "artifact",
+        "artifact_path": _sanitize_text(artifact_path) or "",
+        "markdown_content": _sanitize_text(markdown_content) or "",
+        "json_content": Json(_sanitize_json_value(json_content or {})),
+        "evidence_refs": Json(_sanitize_json_value(evidence_refs or [])),
     }
     with _connect() as conn:
         row = conn.execute(sql, params).fetchone()
@@ -569,6 +585,29 @@ def list_artifacts(task_id: str, limit: int = 100) -> List[Dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+def get_artifact(artifact_id: str) -> Optional[Dict[str, Any]]:
+    ensure_schema()
+    sql = """
+    SELECT
+      artifact_id::text AS artifact_id,
+      task_id,
+      session_id::text AS session_id,
+      worker_run_id::text AS worker_run_id,
+      artifact_type,
+      title,
+      artifact_path,
+      markdown_content,
+      json_content,
+      evidence_refs,
+      created_at::text AS created_at
+    FROM research_artifacts
+    WHERE artifact_id = %(artifact_id)s
+    """
+    with _connect() as conn:
+        row = conn.execute(sql, {"artifact_id": uuid.UUID(str(artifact_id))}).fetchone()
+    return dict(row) if row else None
+
+
 def finish_session(session_id: str, *, status: str = "completed", summary_snapshot: str | None = None) -> None:
     ensure_schema()
     sql = """
@@ -583,8 +622,8 @@ def finish_session(session_id: str, *, status: str = "completed", summary_snapsh
             sql,
             {
                 "session_id": uuid.UUID(str(session_id)),
-                "status": str(status),
-                "summary_snapshot": summary_snapshot,
+                "status": _sanitize_text(status) or "completed",
+                "summary_snapshot": _sanitize_text(summary_snapshot),
             },
         )
 
@@ -735,6 +774,26 @@ def get_task_detail(task_id: str) -> Optional[Dict[str, Any]]:
             """,
             {"task_id": str(task_id)},
         ).fetchall()
+        artifacts = conn.execute(
+            """
+            SELECT
+              artifact_id::text AS artifact_id,
+              task_id,
+              session_id::text AS session_id,
+              worker_run_id::text AS worker_run_id,
+              artifact_type,
+              title,
+              artifact_path,
+              markdown_content,
+              json_content,
+              evidence_refs,
+              created_at::text AS created_at
+            FROM research_artifacts
+            WHERE task_id = %(task_id)s
+            ORDER BY created_at ASC
+            """,
+            {"task_id": str(task_id)},
+        ).fetchall()
 
     return {
         "task": task,
@@ -742,6 +801,7 @@ def get_task_detail(task_id: str) -> Optional[Dict[str, Any]]:
         "messages": [dict(row) for row in messages],
         "events": [dict(row) for row in events],
         "worker_runs": [dict(row) for row in worker_runs],
+        "artifacts": [dict(row) for row in artifacts],
     }
 
 

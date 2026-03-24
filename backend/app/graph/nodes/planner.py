@@ -37,16 +37,18 @@ async def planner_node(state: AgentState) -> Dict[str, Any]:
     worker_tasks: List[Dict[str, Any]] = list(plan.get("worker_tasks") or [])
     sub_queries: List[SubQuery] = []
     for idx, task in enumerate(worker_tasks, start=1):
-        tools = task.get("tools") or []
+        tools = task.get("allowed_tools") or task.get("tools") or []
         first_tool = str(tools[0]).strip().lower() if tools else "vector"
         sub_queries.append(
             SubQuery(
                 query=str(task.get("sub_query") or original_query).strip(),
                 tool_name=first_tool,
-                worker_name=str(task.get("name") or f"worker-{idx}"),
+                worker_name=str(task.get("worker_name") or task.get("name") or f"worker-{idx}"),
                 allowed_tools=[str(t).strip().lower() for t in tools if str(t).strip()],
                 expected_output=str(task.get("expected_output") or "").strip() or None,
                 priority=int(task.get("priority") or idx),
+                done_condition=str(task.get("done_condition") or "").strip() or None,
+                constraints=[str(item).strip() for item in (task.get("constraints") or []) if str(item).strip()],
             )
         )
 

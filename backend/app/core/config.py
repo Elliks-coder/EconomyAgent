@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     QDRANT_URL: str = "http://localhost:6335"
     QDRANT_API_KEY: str | None = None
     QDRANT_COLLECTION: str = "fin_deep_research"
+    EPISODIC_QDRANT_COLLECTION: str = "research_episodic_memory"
 
     # Graph DB (Neo4j)
     NEO4J_URI: str = "bolt://localhost:7689"
@@ -35,15 +36,39 @@ class Settings(BaseSettings):
     TABLE_DESC_LLM_FALLBACK: bool = True
     
     # Optional parameters for LLM config
-    MODEL_NAME: str = "qwen-max" # Assuming Aliyun DashScope (qwen-max) is used given the key
+    MODEL_NAME: str = "qwen3-vl-235b-a22b-thinking" # Assuming Aliyun DashScope (qwen-max) is used given the key
     COMPACT_MODEL: str = "qwen3.5-35b-a3b"
     # Relation extraction model (Graph injection)
-    REL_EXTRACT_MODEL: str = "qwen3.5-flash"
+    REL_EXTRACT_MODEL: str = "qwen3-vl-235b-a22b-thinking"
     MAX_ITERATIONS: int = 3
     DEEP_RESEARCH_MODE: bool = True
 
     # Artifact storage for Markdown worklogs / reports.
     RESEARCH_ARTIFACTS_DIR: str = "artifacts/research"
+    PYTHON_SANDBOX_ARTIFACTS_DIR: str = "artifacts/python_sandbox"
+    PYTHON_SANDBOX_IMAGE: str = "economyagent-python-sandbox:latest"
+    PYTHON_SANDBOX_TIMEOUT_SECONDS: int = 90
+    PYTHON_SANDBOX_MEMORY: str = "1g"
+    PYTHON_SANDBOX_CPUS: str = "1.0"
+    PYTHON_SANDBOX_NETWORK_ENABLED: bool = False
+    RESEARCH_DISABLE_OUTER_TOOL_TIMEOUTS: bool = True
+    LLM_TIMEOUT_SECONDS: int = 90
+    WORKER_EXECUTION_TIMEOUT_SECONDS: int = 180
+    WEB_SEARCH_TIMEOUT_SECONDS: int = 30
+    CRAWLER_TIMEOUT_SECONDS: int = 30
+    CRAWLER_FETCH_TIMEOUT_SECONDS: int = 10
+    CRAWLER_MAX_FETCHES_PER_QUERY: int = 2
+    CRAWLER_MAX_CONTENT_CHARS: int = 4000
+    CRAWLER_USER_AGENT: str = "EconomyAgentCrawler/1.0 (+https://localhost)"
+    FIN_API_HTTP_TIMEOUT_SECONDS: int = 30
+    FIN_API_HISTORY_TIMEOUT_SECONDS: int = 10
+
+    # LangSmith observability / datasets
+    LANGSMITH_TRACING: bool = False
+    LANGSMITH_API_KEY: str = ""
+    LANGSMITH_PROJECT: str = "EconomyAgent"
+    LANGSMITH_ENDPOINT: str = "https://api.smith.langchain.com"
+    LANGSMITH_TRACING_SAMPLING_RATE: float = 1.0
 
     # --- Retrieval reranking (RRF -> Cross-Encoder -> Time Decay) ---
     # Final contexts inserted into the writer prompt.

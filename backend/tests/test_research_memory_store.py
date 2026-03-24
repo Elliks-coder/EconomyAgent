@@ -1,6 +1,7 @@
 import importlib
 import os
 import uuid
+from types import SimpleNamespace
 
 
 def test_research_memory_store_persists_task_history_and_detail():
@@ -148,3 +149,104 @@ def test_task_memory_state_round_trip():
     assert loaded["task_id"] == task_id
     assert loaded["state"]["global_goal"] == state["global_goal"]
     assert loaded["state"]["known_facts"] == state["known_facts"]
+
+
+def test_episodic_memory_helpers_use_dedicated_qdrant_store():
+    import app.research.memory as memory
+
+    captured: dict[str, object] = {}
+
+    def fake_upsert_text_chunks(**kwargs):
+        captured["upsert"] = kwargs
+        return ["episode-point-1"]
+
+    def fake_search_text_chunks(query, max_results=3, **kwargs):
+        captured["search"] = {
+            "query": query,
+            "max_results": max_results,
+            "kwargs": kwargs,
+        }
+        return [{"content": "episodic hit", "source": "episodic:1", "score": 0.91}]
+
+    memory.qdrant_store = SimpleNamespace(  # type: ignore[attr-defined]
+        upsert_text_chunks=fake_upsert_text_chunks,
+        search_text_chunks=fake_search_text_chunks,
+    )
+    memory.settings.EPISODIC_QDRANT_COLLECTION = "research_episodic_memory_test"
+
+    point_ids = memory.store_episodic_memory(
+        task_id="task_episodic_1",
+        text="BYD 2025 年财报显示动力电池与整车业务继续协同。",
+        title="BYD 财报摘录",
+        source="cninfo",
+        published_at="2026-03-15",
+        company_nodes=["002594"],
+        evidence_refs=["source-1"],
+        metadata={"kind": "report_excerpt"},
+    )
+
+    assert point_ids == ["episode-point-1"]
+    upsert = captured["upsert"]
+    assert isinstance(upsert, dict)
+    assert upsert["collection_name"] == "research_episodic_memory_test"
+    assert upsert["doc_id"]
+    assert upsert["payload_common"]["task_id"] == "task_episodic_1"
+    assert upsert["payload_common"]["memory_type"] == "episodic"
+    assert upsert["payload_common"]["company_nodes"] == ["002594"]
+
+    hits = memory.recall_episodic_memory("BYD 财报", task_id="task_episodic_1", limit=2)
+    assert hits[0]["source"] == "episodic:1"
+    search = captured["search"]
+    assert isinstance(search, dict)
+    assert search["kwargs"]["collection_name"] == "research_episodic_memory_test"
+    assert search["kwargs"]["query_filter"] is not None
+    assert search["kwargs"]["seed_demo"] is False
+
+
+def test_semantic_memory_helpers_use_semantic_graph_store():
+    import app.research.memory as memory
+
+    captured: dict[str, object] = {}
+
+    def fake_upsert_semantic_memory(**kwargs):
+        captured["upsert"] = kwargs
+        return "semantic-memory-1"
+
+    def fake_search_semantic_memory(query, max_results=3, **kwargs):
+        captured["search"] = {
+            "query": query,
+            "max_results": max_results,
+            "kwargs": kwargs,
+        }
+        return [{"content": "semantic hit", "source": "semantic:1", "score": 0.82}]
+
+    memory.neo4j_store = SimpleNamespace(  # type: ignore[attr-defined]
+        upsert_semantic_memory=fake_upsert_semantic_memory,
+        search_semantic_memory=fake_search_semantic_memory,
+    )
+
+    memory_id = memory.store_semantic_memory(
+        content="比亚迪长期关注动力电池和整车协同。",
+        subject="比亚迪",
+        relation="FOCUSES_ON",
+        object="动力电池",
+        source_task_id="task_semantic_1",
+        confidence=0.96,
+        evidence_refs=["source-9"],
+        metadata={"scope": "project_global"},
+    )
+
+    assert memory_id == "semantic-memory-1"
+    upsert = captured["upsert"]
+    assert isinstance(upsert, dict)
+    assert upsert["subject"] == "比亚迪"
+    assert upsert["relation"] == "FOCUSES_ON"
+    assert upsert["object"] == "动力电池"
+    assert upsert["source_task_id"] == "task_semantic_1"
+
+    hits = memory.recall_semantic_memory("比亚迪", limit=2)
+    assert hits[0]["source"] == "semantic:1"
+    search = captured["search"]
+    assert isinstance(search, dict)
+    assert search["query"] == "比亚迪"
+    assert search["max_results"] == 2

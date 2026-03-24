@@ -122,10 +122,45 @@
 - Persist worker worklogs and final reports as Markdown artifacts while keeping the existing research API response shape unchanged.
 --------------------------------------------------------------------------------
 
+2026-03-21
+- Add explicit episodic-memory helpers backed by a dedicated Qdrant collection (`EPISODIC_QDRANT_COLLECTION`).
+- Add explicit semantic-memory helpers backed by Neo4j `SemanticMemory` nodes for project-global stable facts.
+- Add manager-friendly recall/store APIs in `app.research.memory` and keep the existing history bundle interface backward-compatible.
+- Update backend env examples to include the episodic memory collection name.
+--------------------------------------------------------------------------------
+
+2026-03-21
+- Add automatic memory sinking at task completion so worker worklogs become episodic memory and stable facts / report summaries become semantic memory.
+- Add Neo4j property sanitization for nested metadata so memory writes can safely carry task context.
+- Add `backend/setup.md` with startup instructions for databases, backend, frontend, and query submission.
+--------------------------------------------------------------------------------
+
+2026-03-21
+- Add tool-level timeouts and concurrent worker tool execution to prevent frontend research requests from stalling on slow finance/web backends.
+- Route legacy retriever fallbacks through the async tool path so `fin_api` queries no longer block the event loop.
+- Preserve existing `web:` / `graph:` source prefixes while keeping `vector` and `fin_api` source handling compatible.
+- Add timeout regression tests for worker finance lookups and legacy retriever fallback queries.
+--------------------------------------------------------------------------------
+
+2026-03-21
+- Split tool timeouts by source so `web` and `vector` can wait longer than the old shared 8s cap.
+- Keep the timeout helper overridable for tests and preserve legacy retriever compatibility.
+- Add a regression test asserting `web` receives a longer default timeout than `vector`.
+--------------------------------------------------------------------------------
+
+2026-03-21
+- Tighten `fin_api` symbol detection so short acronyms like `AI` inside natural-language questions no longer trigger ticker lookup.
+- Make `fin_api` tool execution return `[]` when no real market data is available, instead of emitting placeholder evidence.
+- Switch Tavily web search to a faster `fast` profile with a bounded provider timeout.
+- Align the frontend SSE client with backend event names (`manager_plan`, `worker_results`, `final_report`, `memory_sink`) and stop closing the stream on transient errors.
+- Add regression tests for the AI-chip false positive, empty `fin_api` returns, and web search defaults.
+--------------------------------------------------------------------------------
+
 # Directory Structure (Current)
 ```text
 EconomyAgent/
   backend/
+    setup.md
     .env.example
     app/
       api/
@@ -170,6 +205,7 @@ EconomyAgent/
       test_reranker_rrf.py
       test_research_artifacts.py
       test_research_api_history.py
+      test_research_memory_sink.py
       test_research_memory_store.py
       fixtures/
   docs/

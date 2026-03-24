@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import uuid
 from typing import Any, Dict, Iterable, List, Optional
 
 from neo4j import GraphDatabase
@@ -18,6 +20,7 @@ _ALLOWED_REL_TYPES = {
     "BELONGS_TO",
     "INVOLVED_IN",
 }
+_SEMANTIC_MEMORY_NAMESPACE = uuid.UUID("00000000-0000-0000-0000-000000000002")
 
 _DRIVER = None
 
@@ -58,6 +61,10 @@ def ensure_schema() -> None:
         "CREATE INDEX person_name IF NOT EXISTS FOR (p:Person) ON (p.name)",
         "CREATE INDEX product_name IF NOT EXISTS FOR (p:Product) ON (p.name)",
         "CREATE INDEX industry_name IF NOT EXISTS FOR (i:Industry) ON (i.name)",
+        "CREATE CONSTRAINT semantic_memory_key IF NOT EXISTS FOR (m:SemanticMemory) REQUIRE m.key IS UNIQUE",
+        "CREATE INDEX semantic_memory_content IF NOT EXISTS FOR (m:SemanticMemory) ON (m.content)",
+        "CREATE INDEX semantic_memory_subject IF NOT EXISTS FOR (m:SemanticMemory) ON (m.subject)",
+        "CREATE INDEX semantic_memory_object IF NOT EXISTS FOR (m:SemanticMemory) ON (m.object)",
     ]
     with driver.session() as session:
         for s in stmts:
@@ -319,3 +326,171 @@ def merge_relation_with_key(
             rel_key=rel_key,
             props=dict(props or {}),
         )
+
+
+def _safe_neo4j_value(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, list):
+        return [_safe_neo4j_value(item) for item in value]
+    if isinstance(value, tuple):
+        return [_safe_neo4j_value(item) for item in value]
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False, default=str)
+    return str(value)
+
+
+def _safe_neo4j_props(props: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    safe: Dict[str, Any] = {}
+    for key, value in dict(props or {}).items():
+        safe[key] = _safe_neo4j_value(value)
+    return safe
+
+
+def _derive_semantic_memory_key(
+    *,
+    content: str,
+    subject: str | None = None,
+    relation: str | None = None,
+    object: str | None = None,
+    source_task_id: str | None = None,
+    key: str | None = None,
+) -> str:
+    key = (key or "").strip()
+    if key:
+        return key
+
+    seed = "||".join(
+        [
+            str(content or "").strip(),
+            str(subject or "").strip(),
+            str(relation or "").strip(),
+            str(object or "").strip(),
+            str(source_task_id or "").strip(),
+        ]
+    )
+    return f"semantic:{uuid.uuid5(_SEMANTIC_MEMORY_NAMESPACE, seed)}"
+
+
+def upsert_semantic_memory(
+    *,
+    content: str,
+    subject: str | None = None,
+    relation: str | None = None,
+    object: str | None = None,
+    key: str | None = None,
+    kind: str = "fact",
+    source_task_id: str | None = None,
+    confidence: float | None = None,
+    evidence_refs: Optional[Iterable[str]] = None,
+    props: Optional[Dict[str, Any]] = None,
+) -> str:
+    """
+    Upsert a project-global semantic memory fact into Neo4j.
+    """
+    content = (content or "").strip()
+    if not content:
+        raise ValueError("content is required")
+
+    semantic_key = _derive_semantic_memory_key(
+        content=content,
+        subject=subject,
+        relation=relation,
+        object=object,
+        source_task_id=source_task_id,
+        key=key,
+    )
+
+    driver = _get_driver()
+    cypher = """
+    MERGE (m:SemanticMemory {key:$key})
+    ON CREATE SET m.created_at = datetime()
+    SET m.kind = $kind,
+        m.content = $content,
+        m.subject = $subject,
+        m.relation = $relation,
+        m.object = $object,
+        m.source_task_id = $source_task_id,
+        m.confidence = $confidence,
+        m.evidence_refs = $evidence_refs,
+        m.updated_at = datetime()
+    WITH m
+    SET m += $extra
+    RETURN m.key AS key
+    """
+    with driver.session() as session:
+        rec = session.run(
+            cypher,
+            key=semantic_key,
+            kind=str(kind or "fact"),
+            content=content,
+            subject=(subject or "").strip() or None,
+            relation=(relation or "").strip() or None,
+            object=(object or "").strip() or None,
+            source_task_id=(source_task_id or "").strip() or None,
+            confidence=confidence,
+            evidence_refs=list(evidence_refs or []),
+            extra=_safe_neo4j_props(props),
+        ).single()
+    return str(rec.get("key")) if rec and rec.get("key") else semantic_key
+
+
+def search_semantic_memory(query: str, max_results: int = 5) -> List[Dict[str, Any]]:
+    """
+    Search the project-global semantic memory layer.
+    """
+    q = (query or "").strip()
+    if not q:
+        return []
+
+    driver = _get_driver()
+    with driver.session() as session:
+        records = session.run(
+            """
+            MATCH (m:SemanticMemory)
+            WHERE toLower(coalesce(m.content, '')) CONTAINS toLower($q)
+               OR toLower(coalesce(m.subject, '')) CONTAINS toLower($q)
+               OR toLower(coalesce(m.object, '')) CONTAINS toLower($q)
+               OR toLower(coalesce(m.relation, '')) CONTAINS toLower($q)
+            RETURN
+              m.key AS key,
+              m.content AS content,
+              m.kind AS kind,
+              m.subject AS subject,
+              m.relation AS relation,
+              m.object AS object,
+              m.source_task_id AS source_task_id,
+              m.confidence AS confidence,
+              m.evidence_refs AS evidence_refs,
+              coalesce(toString(m.updated_at), toString(m.created_at)) AS published_at
+            ORDER BY coalesce(m.confidence, 0) DESC, coalesce(m.updated_at, m.created_at) DESC
+            LIMIT $limit
+            """,
+            q=q,
+            limit=max_results,
+        )
+
+        results: List[Dict[str, Any]] = []
+        for rec in records:
+            key = rec.get("key") or ""
+            confidence = rec.get("confidence")
+            content = str(rec.get("content") or "").strip()
+            subject = str(rec.get("subject") or "").strip()
+            relation = str(rec.get("relation") or "").strip()
+            object_ = str(rec.get("object") or "").strip()
+
+            summary = content
+            if subject or relation or object_:
+                triple = " - ".join([part for part in [subject, relation, object_] if part])
+                summary = f"{triple}: {content}" if content else triple
+
+            results.append(
+                {
+                    "content": summary.strip(),
+                    "source": f"neo4j:semantic:{key}" if key else "neo4j:semantic",
+                    "score": float(confidence or 0.75),
+                    "published_at": str(rec.get("published_at") or "").strip() or None,
+                }
+            )
+
+        return results

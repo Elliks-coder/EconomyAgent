@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import router as api_router
+from app.core.langsmith import configure_langsmith
 
 app = FastAPI(
     title="FinDeepResearch API",
@@ -18,6 +19,11 @@ app.add_middleware(
 )
 
 app.include_router(api_router, prefix="/api/v1")
+
+
+@app.on_event("startup")
+async def startup_event():
+    configure_langsmith()
 
 @app.get("/")
 async def root():

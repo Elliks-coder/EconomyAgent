@@ -1,5 +1,7 @@
+import asyncio
 import os
 import importlib
+import time
 
 import pytest
 
@@ -86,4 +88,135 @@ async def test_retriever_auto_falls_back_to_vector_when_plan_has_no_vector():
     out = await retriever.retriever_node(state)
     contexts = out.get("gathered_contexts") or []
     assert any(str(c.source).startswith("qdrant:") for c in contexts)
+
+
+@pytest.mark.asyncio
+async def test_legacy_retriever_times_out_slow_fin_api_tool(monkeypatch):
+    import app.graph.nodes.retriever as retriever
+    from app.graph.state import SubQuery
+
+    async def fake_execute_tool(tool_name, query, *, limit=3):
+        if tool_name == "vector":
+            return [
+                {
+                    "content": f"vector evidence for {query}",
+                    "source": "qdrant:fake-1",
+                    "score": 0.9,
+                    "published_at": "2026-03-17",
+                }
+            ]
+        if tool_name == "fin_api":
+            await asyncio.sleep(0.2)
+            return [
+                {
+                    "content": f"slow fin evidence for {query}",
+                    "source": "fin_api:GC=F",
+                    "score": 0.9,
+                    "published_at": "2026-03-17",
+                }
+            ]
+        return []
+
+    def fake_timeout(tool_name, override=None):
+        if override is not None:
+            return override
+        return 0.01 if tool_name == "fin_api" else 15.0
+
+    monkeypatch.setattr(retriever, "execute_tool", fake_execute_tool)
+    monkeypatch.setattr(retriever, "_tool_timeout_seconds", fake_timeout)
+
+    state = {
+        "original_query": "黄金过去一年的走势",
+        "sub_queries": [
+            SubQuery(query="黄金过去一年的走势", tool_name="fin_api"),
+            SubQuery(query="CATL battery supplier", tool_name="vector"),
+        ],
+        "gathered_contexts": [],
+        "report_draft": None,
+        "current_iteration": 0,
+        "messages": [],
+    }
+
+    start = time.perf_counter()
+    out = await retriever.retriever_node(state)
+    elapsed = time.perf_counter() - start
+
+    contexts = out.get("gathered_contexts") or []
+    assert elapsed < 0.15
+    assert any(str(c.source).startswith("qdrant:") for c in contexts)
+
+
+@pytest.mark.asyncio
+async def test_retriever_passes_worker_contract_fields_to_run_worker_task(monkeypatch):
+    import app.graph.nodes.retriever as retriever
+
+    captured = {}
+
+    async def fake_run_worker_task(
+        *,
+        task_id,
+        worker_name,
+        sub_query,
+        allowed_tools,
+        done_condition="",
+        constraints=None,
+        memory_summary="",
+        **kwargs,
+    ):
+        captured["task_id"] = task_id
+        captured["worker_name"] = worker_name
+        captured["sub_query"] = sub_query
+        captured["allowed_tools"] = allowed_tools
+        captured["done_condition"] = done_condition
+        captured["constraints"] = list(constraints or [])
+        captured["memory_summary"] = memory_summary
+        return {
+            "worker_name": worker_name,
+            "sub_query": sub_query,
+            "status": "completed",
+            "allowed_tools": list(allowed_tools),
+            "raw_evidence": [
+                {
+                    "source": "web:source-1",
+                    "content": "evidence",
+                    "score": 0.9,
+                    "published_at": "2026-03-18",
+                }
+            ],
+            "reflection": {"status": "completed", "done_condition_met": True},
+            "compact": {
+                "summary": "summary",
+                "confidence": 0.8,
+                "open_questions": [],
+                "evidence_ids": ["web:source-1"],
+                "key_findings": ["finding"],
+            },
+        }
+
+    monkeypatch.setattr(retriever, "run_worker_task", fake_run_worker_task)
+
+    state = {
+        "task_id": "task_contract",
+        "original_query": "分析比亚迪海外布局",
+        "task_summary": "已有任务摘要",
+        "manager_plan": {"worker_count": 1},
+        "worker_tasks": [
+            {
+                "worker_name": "worker-overseas",
+                "sub_query": "比亚迪海外市场推进情况",
+                "allowed_tools": ["web", "vector"],
+                "done_condition": "确认海外产能布局与主要市场进展。",
+                "constraints": ["只使用允许工具", "优先2025年附近信息"],
+            }
+        ],
+    }
+
+    out = await retriever.retriever_node(state)
+
+    assert captured["task_id"] == "task_contract"
+    assert captured["worker_name"] == "worker-overseas"
+    assert captured["allowed_tools"] == ["web", "vector"]
+    assert captured["done_condition"] == "确认海外产能布局与主要市场进展。"
+    assert captured["constraints"] == ["只使用允许工具", "优先2025年附近信息"]
+    assert out["worker_results"][0]["worker_name"] == "worker-overseas"
 

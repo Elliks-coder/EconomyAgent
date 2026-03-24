@@ -11,7 +11,7 @@ class SubQuery(BaseModel):
     query: str = Field(..., description="Decomposed sub-query")
     tool_name: str = Field(
         ...,
-        description="Recommended tool: web | vector | graph | fin_api",
+        description="Recommended tool: web | crawler | vector | graph | fin_api | python_sandbox",
     )
     worker_name: Optional[str] = Field(
         default=None,
@@ -26,6 +26,14 @@ class SubQuery(BaseModel):
         description="What the worker should return after reflection/compaction",
     )
     priority: int = Field(default=1, description="Manager-assigned priority")
+    done_condition: Optional[str] = Field(
+        default=None,
+        description="What the worker must verify before the sub-task is considered complete",
+    )
+    constraints: List[str] = Field(
+        default_factory=list,
+        description="Task-specific constraints the worker must obey during research",
+    )
 
 
 class RetrievedContext(BaseModel):
